@@ -21,6 +21,9 @@ configuration:
   forge_owner:
     name: Forge owner
     description: Optional. When set, only remotes under this owner on the forge hosts become gitea/<owner>/<repo> namespaces; unset, every owner's do.
+  github_is_mirror:
+    name: GitHub mirrors the forge
+    description: Optional. On, github/<owner>/<repo> becomes gitea/<forge owner>/<repo>, so both remotes of a repository share a namespace; with GitHub owner set only that owner moves. Stored namespaces move at the next start. Default off.
   forge_hosts:
     name: Forge hosts
     description: Optional. Host names and addresses of a Gitea or Forgejo server whose remotes become gitea/<owner>/<repo> namespaces. Empty means none.

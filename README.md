@@ -49,6 +49,7 @@ All optional. The numeric and model options have built-in defaults.
 | `clients` | `claude-code` and `codex`, each read, write and delete, tokens generated | Who may call: `name`, `scopes`, and optionally `ip` (reads only, by source address) or `token_sha256` (a token made elsewhere). |
 | `github_owner` | unset: every owner | Narrows `memory_namespace` to GitHub remotes under this owner. |
 | `forge_hosts`, `forge_owner` | none, unset | Gitea or Forgejo hosts whose remotes become `gitea/<owner>/<repo>`, optionally only under this owner. |
+| `github_is_mirror` | `false` | The forge holds every repository and GitHub mirrors it: `github/<owner>/<repo>` becomes `gitea/<forge_owner>/<repo>`, and stored namespaces move at start. |
 | `project_links` | none | Repository namespaces that share a `projects/<name>` scope. |
 | `hubs` | none | Namespaces whose search and task match reach every other repository namespace. |
 | `namespace_renames` | none | `{from, to}` owner prefixes moved at start after an owner rename. |

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.21.0
+
+- Repository namespaces are case-insensitive, as GitHub and Gitea resolve owner and repository: `github/Octo/Tools` is `github/octo/tools`. `memory_namespace` returns the lowercase form.
+- `github_is_mirror` (default off): the forge holds every repository and GitHub mirrors it, so `github/<owner>/<repo>` becomes `gitea/<forge_owner>/<repo>`, and a session in a GitHub-origin checkout and one in the forge checkout share a namespace. With `github_owner` set only that owner's repositories move; unset, every owner moves under its own name. Records written from a GitHub checkout had been invisible to sessions in the forge checkout of the same repository.
+- Every namespace an MCP tool or a REST route receives, and every namespace in `hubs` and `project_links`, is put in that canonical form before it is used, and responses name the canonical namespace. The REST reads go through the same tool entry as MCP calls.
+- At start, after `namespace_renames`, every stored namespace under another spelling moves to the canonical one: records, forgotten ones included, their `repository`, jobs, queries and standing questions, with one `canonical-namespace` audit row per namespace moved. A rerun moves nothing. `namespace_renames` matches its prefix whatever the case.
+
 ## 0.20.0
 
 - A client listed in `clients` by name alone gets a token the add-on generates at start. The token is shown once in the add-on's log, beside the Claude Code command and the Codex setting that use it; only its sha256 is kept, in `/data/client_tokens.json`. Removing the client drops its token, so adding it back issues a new one. Clients with an `ip` or a `token_sha256` work as before.

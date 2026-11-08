@@ -16,6 +16,7 @@ import os
 import sqlite3
 import threading
 import uuid
+from collections.abc import Callable
 
 # The add-on and the tests import modules top-level; the offline eval imports `agent_memory.store`.
 if __package__:
@@ -1207,38 +1208,58 @@ class Store:
         return {"namespaces": namespaces, "types": types, "hours": hours, "actions": actions, "clients": clients, "searches": {"total": total, "hits": hits}}
 
     RENAME_PREFIX_RE = re.compile(r"(github|gitea)/[\w.-]+/")
+    # Where a namespace is stored. `audit` is history and keeps what it recorded; `questions` is apart,
+    # because its (namespace, norm) is unique.
+    NAMESPACE_COLUMNS = (("memories", "namespace"), ("memories", "repository"), ("jobs", "namespace"), ("queries", "namespace"))
+
+    def _stored_namespaces(self) -> list[str]:
+        """Every distinct value in a namespace column, soft-deleted records included."""
+        parts = [f"select {column} from {table}" for table, column in self.NAMESPACE_COLUMNS] + ["select namespace from questions"]
+        return [r[0] for r in self.db.execute(" union ".join(parts) + " order by 1")]
+
+    def _move_namespace(self, old: str, new: str) -> dict[str, int]:
+        """Rows under exactly `old` move to `new`; the caller holds the transaction. A question already
+        under `new` keeps that copy and the moving one is dropped."""
+        moved: dict[str, int] = {}
+        for table, column in self.NAMESPACE_COLUMNS:
+            bump = ", revision = revision + 1" if table == "memories" else ""
+            moved[f"{table}.{column}"] = self.db.execute(f"update {table} set {column} = ?{bump} where {column} = ?", (new, old)).rowcount
+        moved["questions.namespace"] = self.db.execute("update or ignore questions set namespace = ? where namespace = ?", (new, old)).rowcount
+        moved["questions.duplicates_dropped"] = self.db.execute("delete from questions where namespace = ?", (old,)).rowcount
+        return moved
 
     def rename_namespaces(self, old: str, new: str, client: str = "system") -> dict[str, int]:
-        """Move every namespace under `old` (`gitea/old-owner/`) to `new`, for an owner rename.
+        """Move every namespace under `old` (`gitea/old-owner/`) to `new`, for an owner rename. The prefix
+        matches whatever its case, as repository namespaces do.
 
         Idempotent: once applied nothing carries `old`, so a rerun moves 0. `audit` keeps its
         history and gains one row. A question already under the new namespace keeps that copy.
         """
-        if not (self.RENAME_PREFIX_RE.fullmatch(old) and self.RENAME_PREFIX_RE.fullmatch(new)) or old == new:
+        if not (self.RENAME_PREFIX_RE.fullmatch(old) and self.RENAME_PREFIX_RE.fullmatch(new)) or old.lower() == new.lower():
             raise ValueError(f"rename needs two distinct owner prefixes like gitea/<owner>/, got {old!r} -> {new!r}")
         n = len(old)
-        moved: dict[str, int] = {}
-        with self.lock:
-            self.db.execute("begin")
-            try:
-                for table, column in (("memories", "namespace"), ("memories", "repository"), ("jobs", "namespace"), ("queries", "namespace")):
-                    bump = ", revision = revision + 1" if table == "memories" else ""
-                    cur = self.db.execute(f"update {table} set {column} = ? || substr({column}, ?){bump} where substr({column}, 1, ?) = ?", (new, n + 1, n, old))
-                    moved[f"{table}.{column}"] = cur.rowcount
-                cur = self.db.execute("update or ignore questions set namespace = ? || substr(namespace, ?) where substr(namespace, 1, ?) = ?", (new, n + 1, n, old))
-                moved["questions.namespace"] = cur.rowcount
-                cur = self.db.execute("delete from questions where substr(namespace, 1, ?) = ?", (n, old))
-                moved["questions.duplicates_dropped"] = cur.rowcount
-                if any(moved.values()):
-                    self.db.execute(
-                        "insert into audit(at, client, action, namespace, record_id, detail) values (?,?,?,?,?,?)",
-                        (now_iso(), client, "rename-namespaces", new, "", json.dumps({"from": old, "to": new, **moved})),
-                    )
-                self.db.execute("commit")
-            except Exception:
-                self.db.execute("rollback")
-                raise
-        return moved
+        total = dict.fromkeys([f"{t}.{c}" for t, c in self.NAMESPACE_COLUMNS] + ["questions.namespace", "questions.duplicates_dropped"], 0)
+        with self.transaction():
+            for ns in self._stored_namespaces():
+                if ns[:n].lower() == old.lower():
+                    for key, count in self._move_namespace(ns, new + ns[n:]).items():
+                        total[key] += count
+            if any(total.values()):
+                self.audit(client, "rename-namespaces", new, "", json.dumps({"from": old, "to": new, **total}))
+        return total
+
+    def canonicalize_namespaces(self, canonical: Callable[[str], str], client: str = "system") -> list[dict]:
+        """Move every stored namespace to `canonical(namespace)` where that differs: one move and one audit
+        row per namespace that changed. Idempotent: a rerun finds every namespace canonical and moves nothing."""
+        moves = []
+        with self.transaction():
+            for ns in self._stored_namespaces():
+                to = canonical(ns)
+                if to != ns:
+                    move = {"from": ns, "to": to, **self._move_namespace(ns, to)}
+                    self.audit(client, "canonical-namespace", to, "", json.dumps(move))
+                    moves.append(move)
+        return moves
 
     def stats(self) -> dict:
         n = self.db.execute("select count(*) from memories where deleted_at is null").fetchone()[0]
