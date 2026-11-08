@@ -1,19 +1,54 @@
 """Namespaces from git remotes. A remote on GitHub, or on one of the configured forge hosts,
 becomes a repository namespace under its own owner. A configured owner narrows that host to
-the owner's repositories; any other remote is refused rather than mapped."""
+the owner's repositories; any other remote is refused rather than mapped.
+
+Every repository namespace has one canonical spelling (`canonical_namespace`): GitHub and Gitea
+resolve owner and repository case-insensitively, and with `github_is_mirror` a GitHub repository
+is the forge's copy, so both remotes of one repository land in one namespace."""
 
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
+from functools import partial
 from urllib.parse import urlsplit
 
 SCP_RE = re.compile(r"^(?:[\w.-]+@)?(?P<host>[\w.-]+):(?P<path>[^:]+)$")
+REPOSITORY_RE = re.compile(r"(github|gitea)/([\w.-]+)/([\w.-]+)", re.IGNORECASE)
 
 
-def normalize_remote(url: str, github_owner: str, forge_owner: str, forge_hosts: tuple[str, ...]) -> str | None:
+def canonical_namespace(ns: str, github_owner: str = "", forge_owner: str = "", github_is_mirror: bool = False) -> str:
+    """`github/Octo/Tools` -> github/octo/tools; with `github_is_mirror` -> gitea/<forge owner>/tools.
+    The owner changes as `normalize_remote` would map it: with `github_owner` set only that owner moves,
+    to `forge_owner` (or itself when that is empty); unset, every owner moves and keeps its name.
+    Anything that is not a repository namespace comes back unchanged."""
+    m = REPOSITORY_RE.fullmatch(ns) if isinstance(ns, str) else None
+    if not m:
+        return ns
+    family, owner, repo = (g.lower() for g in m.groups())
+    if family == "github" and github_is_mirror:
+        if not github_owner:
+            family = "gitea"
+        elif owner == github_owner.lower():
+            family, owner = "gitea", (forge_owner or github_owner).lower()
+    return f"{family}/{owner}/{repo}"
+
+
+def canonicalizer(options: dict) -> Callable[[str], str]:
+    """`canonical_namespace` under the add-on's options."""
+    return partial(
+        canonical_namespace,
+        github_owner=str(options.get("github_owner") or ""),
+        forge_owner=str(options.get("forge_owner") or ""),
+        github_is_mirror=bool(options.get("github_is_mirror")),
+    )
+
+
+def normalize_remote(url: str, github_owner: str, forge_owner: str, forge_hosts: tuple[str, ...], github_is_mirror: bool = False) -> str | None:
     """`git@github.com:octo/tools.git` and its https/ssh forms -> github/octo/tools;
     `ssh://forge.example/octo/tools.git`, with forge.example in `forge_hosts` -> gitea/octo/tools.
-    An empty owner accepts every owner on that host. None when the remote is not one of these."""
+    An empty owner accepts every owner on that host. None when the remote is not one of these.
+    The result is canonical: lowercase, and a GitHub remote is the forge's when `github_is_mirror`."""
     url = url.strip()
     if not url:
         return None
@@ -37,14 +72,14 @@ def normalize_remote(url: str, github_owner: str, forge_owner: str, forge_hosts:
     if not re.fullmatch(r"[\w.-]+", repo) or not re.fullmatch(r"[\w.-]+", owner):
         return None
     if host in ("github.com", "www.github.com"):
-        if not github_owner:
-            return f"github/{owner}/{repo}"
-        return f"github/{github_owner}/{repo}" if owner.lower() == github_owner.lower() else None
-    if host in forge_hosts:
-        if not forge_owner:
-            return f"gitea/{owner}/{repo}"
-        return f"gitea/{forge_owner}/{repo}" if owner.lower() == forge_owner.lower() else None
-    return None
+        family, wanted = "github", github_owner
+    elif host in forge_hosts:
+        family, wanted = "gitea", forge_owner
+    else:
+        return None
+    if wanted and owner.lower() != wanted.lower():
+        return None
+    return canonical_namespace(f"{family}/{owner}/{repo}", github_owner, forge_owner, github_is_mirror)
 
 
 MAX_NAMESPACE = 160  # GitHub's owner (39) and repository (100) limits fit

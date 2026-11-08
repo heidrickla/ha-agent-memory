@@ -55,6 +55,20 @@ ADDRESS_SCOPES = frozenset({"read"})
 MAX_BODY = 1 << 20  # bytes in one POST body
 
 
+def rest_arguments(path: str, one: dict[str, str]) -> dict:
+    """A REST read's query string as its tool's arguments, so it reaches the tool through `mcp.call_tool`
+    like every MCP call. A missing namespace raises KeyError, answered 400."""
+    if path == "/api/bootstrap":
+        return {"namespace": one["namespace"], "topics": one["topics"].split(",") if one.get("topics") else None}
+    if path == "/api/search":
+        return {"namespace": one["namespace"], "query": one.get("query", ""), "limit": int(one.get("limit", 12)), "include_candidates": one.get("include_candidates") == "true"}
+    if path == "/api/get":
+        return {"ids": one.get("ids", "").split(",")}
+    if path == "/api/timeline":
+        return {"namespace": one["namespace"], "limit": int(one.get("limit", 20)), "status": one.get("status"), "after": one.get("after")}
+    return {"namespace": one["namespace"], "task": one.get("task", ""), "budget": int(one["budget"]) if one.get("budget") else None}
+
+
 def review_at(options: dict) -> str:
     """`HH:MM` or `off`. Absent means 03:00: the Supervisor applies option defaults only at install."""
     return str(options.get("review_at") or "03:00").strip()
@@ -167,6 +181,9 @@ class App:
             moved = self.store.rename_namespaces(rename["from"], rename["to"])
             LOG.info("namespace rename %s -> %s: %s", rename["from"], rename["to"], moved)
         self.memory = mcp.Memory(self.store, options)
+        # Then every stored namespace takes the spelling the tools now give it, so nothing is stranded.
+        for move in self.store.canonicalize_namespaces(self.memory.canonical):
+            LOG.info("namespace %s -> %s: %s", move["from"], move["to"], move)
         self.memory.entity_ids = ha_entity_ids
         listed = options.get("clients") or []
         clients, self.issued = issue_tokens(listed, os.path.join(data_dir, "client_tokens.json"))
@@ -228,7 +245,7 @@ class App:
         """Read-only, bounded record review for an authenticated Home Assistant ingress request."""
         one = {key: values[0] for key, values in query.items() if values}
         text = one.get("query", "")
-        namespace = one.get("namespace", "")
+        namespace = self.memory.canonical(one.get("namespace", ""))
         status = one.get("status", "")
         kind = one.get("kind", "")
         page_number = int(one.get("page", "1"))
@@ -348,7 +365,7 @@ def make_handler(app: App):
                 self._send(404, b"not found\n", "text/plain; charset=utf-8")
 
         def _api_get(self, path: str, q: dict, ident: tuple[str, set[str], bool]) -> None:
-            name, scopes, _ = ident
+            name, scopes, verified = ident
             tool = REST_GET.get(path)
             if tool is None:
                 self._json(404, {"error": "no such endpoint"})
@@ -358,22 +375,12 @@ def make_handler(app: App):
                 self._json(403, {"error": f"client {name!r} lacks the {needed!r} scope"})
                 return
             one = {k: v[0] for k, v in q.items()}
+            if path == "/api/namespaces":
+                self._json(200, app.store.namespaces())
+                return
             try:
-                if path == "/api/bootstrap":
-                    self._json(200, app.memory.bootstrap(one["namespace"], one.get("topics", "").split(",") if one.get("topics") else None))
-                elif path == "/api/search":
-                    self._json(200, app.memory.search(one["namespace"], one.get("query", ""), None, int(one.get("limit", 12)), one.get("include_candidates") == "true", client=name))
-                elif path == "/api/get":
-                    self._json(200, app.memory.get(one.get("ids", "").split(",")))
-                elif path == "/api/timeline":
-                    self._json(200, app.memory.timeline(one["namespace"], int(one.get("limit", 20)), one.get("status"), one.get("after")))
-                elif path == "/api/context":
-                    self._json(200, app.memory.project_context(one["namespace"], one.get("task", ""), None, int(one["budget"]) if one.get("budget") else None))
-                elif path == "/api/namespaces":
-                    self._json(200, app.store.namespaces())
-                else:
-                    self._json(404, {"error": "no such endpoint"})
-            except (mcp.ToolError, KeyError, ValueError) as err:
+                self._json(200, mcp.call_tool(app.memory, tool, rest_arguments(path, one), name, app.export_dir, verified))
+            except (mcp.ToolError, KeyError, ValueError, TypeError) as err:
                 self._json(400, {"error": str(err)})
 
         def do_POST(self):

@@ -16,10 +16,10 @@ from collections.abc import Callable
 
 import embed
 from filters import DO_NOT_STORE, redact, screen
-from namespaces import MAX_NAMESPACE, is_repository, normalize_remote, scopes_for, valid_namespace
+from namespaces import MAX_NAMESPACE, canonicalizer, is_repository, normalize_remote, scopes_for, valid_namespace
 from store import TYPES, UPDATABLE, Conflict, Refused, Rejected, Store, now_iso, tokens
 
-VERSION = "0.20.0"  # the add-on version; config.yaml and pyproject.toml carry the same, checked by a test
+VERSION = "0.21.0"  # the add-on version; config.yaml and pyproject.toml carry the same, checked by a test
 PROTOCOL = "2025-06-18"
 BUDGETS = {"bootstrap": 500, "search": 750, "records": 2000, "packet": 4000}
 TIMELINE_STATUSES = ("active", "candidate", "superseded")
@@ -47,6 +47,8 @@ OP_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{7,63}$")
 NOTES_LIMIT = 12000
 TOPIC_RE = re.compile(r"[\w.-]{1,40}")
 MAX_TOPICS = 8
+# Tool arguments that name a namespace; `call_tool` puts each in canonical form before any tool runs.
+NAMESPACE_ARGS = ("namespace", "repository")
 
 
 class ToolError(Exception):
@@ -77,8 +79,9 @@ class Memory:
     def __init__(self, store: Store, options: dict):
         self.store = store
         self.o = options
-        self.project_links = {p["project"]: list(p.get("namespaces") or []) for p in (options.get("project_links") or [])}
-        self.hubs = frozenset(options.get("hubs") or ())
+        self.canonical = canonicalizer(options)
+        self.project_links = {p["project"]: [self.canonical(n) for n in p.get("namespaces") or []] for p in (options.get("project_links") or [])}
+        self.hubs = frozenset(self.canonical(n) for n in options.get("hubs") or ())
         self.hard_limit = int(options.get("hard_context_limit_tokens") or 8000)
         self.packet_budget = int(options.get("context_budget_tokens") or 4000)
         self.entity_ids: Callable[[], set[str]] | None = None
@@ -133,7 +136,8 @@ class Memory:
 
     # ------------------------------------------------------------ tools
     def namespace(self, remote_url: str) -> dict:
-        ns = normalize_remote(remote_url, self.o.get("github_owner") or "", self.o.get("forge_owner") or "", tuple(h.lower() for h in self.o.get("forge_hosts") or () if h))
+        hosts = tuple(h.lower() for h in self.o.get("forge_hosts") or () if h)
+        ns = normalize_remote(remote_url, self.o.get("github_owner") or "", self.o.get("forge_owner") or "", hosts, bool(self.o.get("github_is_mirror")))
         return {"namespace": ns, "accepted": ns is not None, "scopes": self.scopes(ns) if ns else []}
 
     def bootstrap(self, namespace: str, topics: list[str] | None = None, wire: Callable[[dict], int] = serialized_bytes) -> dict:
@@ -706,7 +710,11 @@ def tool_list() -> list[dict]:
 
 def call_tool(mem: Memory, name: str, args: dict, client: str, export_dir: str, verified: bool = False, wire: Callable[[dict], int] = serialized_bytes) -> dict:
     """`verified` is True for a client that authenticated by token: its name replaces any `agent` sent.
-    `wire` measures a response on its transport, for the bootstrap budget."""
+    `wire` measures a response on its transport, for the bootstrap budget. Every MCP call and REST route
+    comes through here, so a namespace argument is made canonical once, before any tool sees it."""
+    if not isinstance(args, dict):
+        raise ToolError("arguments must be an object")
+    args = {**args, **{k: mem.canonical(args[k]) for k in NAMESPACE_ARGS if isinstance(args.get(k), str)}}
     if verified:
         args = {**args, "agent": client}
     if name == "memory_namespace":
