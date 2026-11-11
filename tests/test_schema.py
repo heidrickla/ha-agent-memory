@@ -882,6 +882,41 @@ def test_the_short_error_document_says_not_ready_when_readiness_is_unavailable_t
     assert doc["ready"] is False and doc["schema"] is None and doc["status"] == "error" and "health failed" in doc["reason"]
 
 
+# ---- the panel is the other route built from the health document (`panel_data` was the only other caller of
+# `health()`). Both now answer through `App.guarded`, so a document that fails reaches neither as a dropped
+# connection; the panel draws itself from the short error document, as "needs attention".
+
+# What the panel reads for itself, outside the health document: the clients it lists and the store it counts.
+PANEL_OWN = {"store", "auth", "auth.clients"}
+
+
+def get_panel(app: srv.App) -> str:
+    server = srv.serve(app, 0, host="127.0.0.1")
+    try:
+        request = urllib.request.Request(f"http://127.0.0.1:{server.server_address[1]}/", headers={"X-Ingress-Path": "/api/hassio_ingress/x"})
+        with urllib.request.urlopen(request, timeout=10) as resp:
+            assert resp.status == 200 and resp.headers["Content-Type"].startswith("text/html")
+            return resp.read().decode()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.parametrize("how", sorted(WRONG))
+@pytest.mark.parametrize("dotted", [d for d in READ if d not in PANEL_OWN])
+def test_the_panel_answers_whatever_an_attribute_the_health_document_reads_holds(tmp_path, dotted, how):
+    app = srv.App({}, str(tmp_path))
+    break_attribute(app, dotted, how)
+    assert "Memory service" in get_panel(app)
+
+
+def test_the_panel_says_it_needs_attention_when_the_health_document_fails(tmp_path):
+    app = srv.App({}, str(tmp_path))
+    assert "Memory service operational" in get_panel(app)
+    app.started = None
+    assert "Memory service needs attention" in get_panel(app)
+
+
 def test_a_request_counter_that_is_not_a_number_does_not_take_a_request_down(tmp_path):
     app = srv.App({}, str(tmp_path))
     for value in (None, "text", object()):
