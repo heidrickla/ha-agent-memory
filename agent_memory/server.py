@@ -207,7 +207,7 @@ class App:
         """The document. `ready` and `schema` come from the database alone, so a worker, indexer or reviewer that
         fails cannot make a healthy add-on read as failing; `version` is this code's constant. Each other section
         is built on its own and, when it fails, is left out with `<section>_error` naming the exception and
-        `status` degraded. What the route answers is `health_body`, which cannot fail."""
+        `status` degraded. The routes answer through `guarded`, which cannot fail on it."""
         try:
             ready = self.store.readiness()
         except Exception as err:
@@ -250,12 +250,13 @@ class App:
             doc["status"] = "error"
         return doc
 
-    def health_body(self) -> bytes:
-        """`health` serialized, and when anything in building or serializing it fails, the short document
-        `{version, ready, schema, reason, status: "error"}` from the readiness result (not ready when that
-        too is unavailable). The /health route sends this, so it answers JSON whatever the document holds."""
+    def guarded[T](self, build: Callable[[dict], T]) -> T:
+        """`build` made from `health`, and when the document or `build` fails (serialization for /health, drawing
+        for the panel), from the short document `{version, ready, schema, reason, status: "error"}` made from the
+        readiness result (not ready when that too is unavailable). Every route that answers from the health
+        document goes through here, so none of them drops the connection over what the document holds."""
         try:
-            return json.dumps(self.health(), ensure_ascii=False).encode()
+            return build(self.health())
         except Exception as err:
             failed = type(err).__name__
         LOG.warning("health: the document failed: %s", failed)
@@ -272,7 +273,15 @@ class App:
             "reason": "; ".join([reason if isinstance(reason, str) else "", f"health failed ({failed})"]).removeprefix("; "),
             "status": "error",
         }
-        return json.dumps(doc).encode()
+        return build(doc)
+
+    def health_body(self) -> bytes:
+        """What /health answers: the document as JSON, whatever it holds."""
+        return self.guarded(lambda doc: json.dumps(doc, ensure_ascii=False).encode())
+
+    def panel_html(self, host: str, browser: dict | None) -> str:
+        """What the panel answers: the page drawn from the health document, or from the short one."""
+        return self.guarded(lambda doc: page.render(self.panel_data(host, doc), browser))
 
     def count_request(self) -> None:
         """A counter that holds something else must not take a request down."""
@@ -290,12 +299,14 @@ class App:
         generated = set(self.generated)
         return [{"name": c.get("name"), "by": "generated token" if c.get("name") in generated else "token" if c.get("token_sha256") else "address"} for c in self.auth.clients]
 
-    def panel_data(self, host: str = "") -> dict:
-        """`host` is the name the browser used for Home Assistant, from the ingress proxy's forwarded headers."""
+    def panel_data(self, host: str = "", health: dict | None = None) -> dict:
+        """`host` is the name the browser used for Home Assistant, from the ingress proxy's forwarded headers.
+        `health` is the document the page shows; `panel_html` passes the one `guarded` made."""
         now = dt.datetime.now(dt.UTC)
         since = (now - dt.timedelta(hours=24)).isoformat(timespec="seconds")
         connect = {"url": mcp_url(host), "clients": self.client_rows()}
-        return {"now": now, "health": self.health(), "counts": self.store.panel_counts(since), "audit": self.audit_tail(), "unused": self.store.unused(), "connect": connect}
+        health = self.guarded(lambda doc: doc) if health is None else health
+        return {"now": now, "health": health, "counts": self.store.panel_counts(since), "audit": self.audit_tail(), "unused": self.store.unused(), "connect": connect}
 
     def browser_data(self, query: dict[str, list[str]]) -> dict:
         """Read-only, bounded record review for an authenticated Home Assistant ingress request."""
@@ -447,7 +458,7 @@ def make_handler(app: App):
                 except ValueError:
                     self._send(400, b"invalid browser filter\n", "text/plain; charset=utf-8")
                     return
-                self._send(200, page.render(app.panel_data(forwarded_host(self.headers.get("X-Forwarded-Host"))), browser).encode(), "text/html; charset=utf-8")
+                self._send(200, app.panel_html(forwarded_host(self.headers.get("X-Forwarded-Host")), browser).encode(), "text/html; charset=utf-8")
             elif path == "/mcp":
                 self._send(405, b"", extra={"Allow": "POST"})
             elif path.startswith("/api/"):
