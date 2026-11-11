@@ -23,10 +23,12 @@ import logging
 import os
 import re
 import secrets
+import sqlite3
 import sys
 import threading
 import time
 import urllib.request
+from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
@@ -36,7 +38,7 @@ import enrich
 import mcp
 import page
 import review
-from store import TYPES, Store
+from store import TYPES, SchemaTooNew, Store
 
 LOG = logging.getLogger("agent-memory")
 INGRESS_NETS = ("172.30.32.", "172.30.33.")  # Home Assistant's ingress proxy addresses
@@ -202,28 +204,82 @@ class App:
         self.denied = 0
 
     def health(self) -> dict:
-        stats = self.store.stats()
-        queue = self.store.queue_depth()
-        enrichment = self.worker.state()
-        return {
-            "version": mcp.VERSION,
-            "status": "degraded" if (queue["queued"] and enrichment["ollama"] != "available") else "ok",
-            "uptime_s": int(time.time() - self.started),
-            "records": stats["memories"],
-            "candidates": stats["candidates"],
-            "namespaces": stats["namespaces"],
-            "fts5": stats["fts5"],
-            "db_bytes": stats["db_bytes"],
-            "jobs": stats["jobs"],
-            "enrichment": enrichment,
-            # Not part of `status`: search answers from FTS whenever the encoder does not.
-            "embeddings": self.indexer.state() if self.indexer else {"encoder": "off"},
-            "anchor_sweep": self.memory.sweep_state(),
-            "candidate_review": {**self.reviewer.state(), "review_at": review_at(self.options)},
-            "requests": self.requests,
-            "denied": self.denied,
-            "clients": [c.get("name") for c in self.auth.clients],
+        """The document. `ready` and `schema` come from the database alone, so a worker, indexer or reviewer that
+        fails cannot make a healthy add-on read as failing; `version` is this code's constant. Each other section
+        is built on its own and, when it fails, is left out with `<section>_error` naming the exception and
+        `status` degraded. What the route answers is `health_body`, which cannot fail."""
+        try:
+            ready = self.store.readiness()
+        except Exception as err:
+            LOG.warning("health: readiness: %s", type(err).__name__)
+            ready = {"ready": False, "schema": None, "reason": f"readiness failed ({type(err).__name__})"}
+        doc: dict = {"version": mcp.VERSION, **ready, "status": "ok", "uptime_s": int(time.time() - self.started)}
+        failed: list[str] = []
+
+        def section(name: str, build: Callable[[], dict]) -> dict | None:
+            try:
+                return build()
+            except Exception as err:
+                LOG.warning("health: %s: %s", name, type(err).__name__)
+                doc[f"{name}_error"] = type(err).__name__
+                failed.append(name)
+                return None
+
+        stats = section("stats", lambda: {**self.store.stats(), "queue": self.store.queue_depth()})
+        enrichment = section("enrichment", self.worker.state)
+        embeddings = section("embeddings", lambda: self.indexer.state() if self.indexer else {"encoder": "off"})
+        sweep = section("anchor_sweep", self.memory.sweep_state)
+        review = section("candidate_review", lambda: {**self.reviewer.state(), "review_at": review_at(self.options)})
+        if stats:
+            doc.update(records=stats["memories"], candidates=stats["candidates"], namespaces=stats["namespaces"], fts5=stats["fts5"], db_bytes=stats["db_bytes"], jobs=stats["jobs"])
+            if stats["queue"]["queued"] and enrichment and enrichment["ollama"] != "available":
+                doc["status"] = "degraded"
+        if enrichment is not None:
+            doc["enrichment"] = enrichment
+        # Not part of `status`: search answers from FTS whenever the encoder does not.
+        if embeddings is not None:
+            doc["embeddings"] = embeddings
+        if sweep is not None:
+            doc["anchor_sweep"] = sweep
+        if review is not None:
+            doc["candidate_review"] = review
+        doc.update(requests=self.requests, denied=self.denied, clients=[c.get("name") for c in self.auth.clients])
+        if failed:
+            doc["status"] = "degraded"
+        if not doc["ready"]:
+            doc["status"] = "error"
+        return doc
+
+    def health_body(self) -> bytes:
+        """`health` serialized, and when anything in building or serializing it fails, the short document
+        `{version, ready, schema, reason, status: "error"}` from the readiness result (not ready when that
+        too is unavailable). The /health route sends this, so it answers JSON whatever the document holds."""
+        try:
+            return json.dumps(self.health(), ensure_ascii=False).encode()
+        except Exception as err:
+            failed = type(err).__name__
+        LOG.warning("health: the document failed: %s", failed)
+        try:
+            answer = self.store.readiness()
+        except Exception:
+            answer = None
+        answer = answer if isinstance(answer, dict) else {}
+        schema, reason = answer.get("schema"), answer.get("reason")
+        doc = {
+            "version": str(mcp.VERSION),
+            "ready": answer.get("ready") is True,
+            "schema": schema if isinstance(schema, int) else None,
+            "reason": "; ".join([reason if isinstance(reason, str) else "", f"health failed ({failed})"]).removeprefix("; "),
+            "status": "error",
         }
+        return json.dumps(doc).encode()
+
+    def count_request(self) -> None:
+        """A counter that holds something else must not take a request down."""
+        try:
+            self.requests += 1
+        except Exception:
+            LOG.warning("the request counter holds a %s", type(self.requests).__name__)
 
     def audit_tail(self, n: int = 30) -> list[dict]:
         rows = self.store.db.execute("select * from audit order by seq desc limit ?", (n,)).fetchall()
@@ -261,6 +317,49 @@ class App:
             "namespaces": self.store.namespaces(),
             "types": TYPES,
         }
+
+
+def unready(schema: int | None, failure: str) -> dict:
+    """What /health says when the add-on has no store to report on: the database is newer than this version, or
+    opening it failed. `failure` is the exception's class name and nothing else: a message can hold a path."""
+    return {"version": mcp.VERSION, "status": "error", "ready": False, "schema": schema, "reason": f"the add-on did not start ({failure})"}
+
+
+def stamped(path: str) -> int | None:
+    """The schema number a database file holds, read without writing or waiting; None when it cannot be read."""
+    if not os.path.exists(path):
+        return None
+    try:
+        conn = sqlite3.connect(path, timeout=1)
+        try:
+            return conn.execute("pragma user_version").fetchone()[0]
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return None
+
+
+def make_unready_handler(schema: int | None, failure: str):
+    """The add-on's only routes while it could not open its store: /health says why, nothing else works."""
+
+    class Handler(BaseHTTPRequestHandler):
+        server_version = f"agent-memory/{mcp.VERSION}"
+
+        def log_message(self, fmt, *args):
+            LOG.debug(fmt, *args)
+
+        def do_GET(self):
+            ok = urlsplit(self.path).path == "/health"
+            body = json.dumps(unready(schema, failure)).encode() if ok else b"database not usable\n"
+            self.send_response(200 if ok else 503)
+            self.send_header("Content-Type", "application/json" if ok else "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        do_POST = do_GET
+
+    return Handler
 
 
 def make_handler(app: App):
@@ -325,12 +424,12 @@ def make_handler(app: App):
 
         # ---------------------------------------------------------------- routes
         def do_GET(self):
-            app.requests += 1
+            app.count_request()
             path = urlsplit(self.path).path
             if path == "/healthz":
                 self._send(200, b"ok\n", "text/plain; charset=utf-8")
             elif path == "/health":
-                self._json(200, app.health())
+                self._send(200, app.health_body())
             elif path in ("/", "/index.html"):
                 if not self._ingress():
                     self._send(404, b"not found\n", "text/plain; charset=utf-8")
@@ -384,7 +483,7 @@ def make_handler(app: App):
                 self._json(400, {"error": str(err)})
 
         def do_POST(self):
-            app.requests += 1
+            app.count_request()
             path = urlsplit(self.path).path
             refusal = self._refusal(post=True)
             if refusal:
@@ -477,7 +576,18 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--port", type=int, default=8765)
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    app = App(load_options(args.options), args.data)
+    try:
+        app = App(load_options(args.options), args.data)
+    except Exception as err:
+        failure = type(err).__name__
+        if isinstance(err, SchemaTooNew):
+            schema = err.found
+            LOG.error("%s; it is left untouched, and /health reports it. Restore the add-on's own backup, or update to the version that wrote it", err)
+        else:
+            schema = stamped(os.path.join(args.data, "memory.sqlite"))
+            LOG.exception("the add-on could not start; /health reports it as not ready")
+        ThreadingHTTPServer(("0.0.0.0", args.port), make_unready_handler(schema, failure)).serve_forever()
+        return 1
     serve(app, args.port)
     stop = threading.Event()
     threading.Thread(target=housekeeping, args=(app, stop), name="housekeeping", daemon=True).start()

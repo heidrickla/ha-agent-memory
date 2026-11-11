@@ -19,7 +19,7 @@ from filters import DO_NOT_STORE, redact, screen
 from namespaces import MAX_NAMESPACE, canonicalizer, is_repository, normalize_remote, scopes_for, valid_namespace
 from store import TYPES, UPDATABLE, Conflict, Refused, Rejected, Store, now_iso, tokens
 
-VERSION = "0.21.0"  # the add-on version; config.yaml and pyproject.toml carry the same, checked by a test
+VERSION = "0.22.0"  # the add-on version; config.yaml and pyproject.toml carry the same, checked by a test
 PROTOCOL = "2025-06-18"
 BUDGETS = {"bootstrap": 500, "search": 750, "records": 2000, "packet": 4000}
 TIMELINE_STATUSES = ("active", "candidate", "superseded")
