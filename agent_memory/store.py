@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import datetime as dt
+import functools
 import hashlib
 import itertools
 import json
@@ -17,6 +18,7 @@ import sqlite3
 import threading
 import uuid
 from collections.abc import Callable
+from typing import NamedTuple
 
 # The add-on and the tests import modules top-level; the offline eval imports `agent_memory.store`.
 if __package__:
@@ -373,6 +375,7 @@ class GuardedDB:
             return Rows(self.conn.execute(sql, params))
 
     def executescript(self, script: str) -> None:
+        """Commits any open transaction first, so the store never uses it: `statements` runs a script inside one."""
         with self.lock:
             self.conn.executescript(script)
 
@@ -409,39 +412,223 @@ def _expiry(value: object) -> str | None:
     return str(value)
 
 
+# The schema `SCHEMA` plus `_migrate` produces, kept in `pragma user_version`; each migration raises it.
+SCHEMA_VERSION = 1
+# Columns added after a database was created, by table: what `_migrate` adds to an older database.
+ADDED_COLUMNS = {
+    "memories": ("revision", "integer not null default 1"),
+    "anchors": ("unavailable_since", "text"),
+    "receipts": ("expired_at", "text"),
+    "evidence": ("anchor", "text"),
+}
+# Seconds a second opener waits for the first to finish building the schema.
+OPEN_WAIT_S = 30
+
+
+class SchemaTooNew(Exception):
+    """The database was written by a newer add-on than this one. It is never written: an older
+    schema's code would stamp it down and write rows its newer readers do not expect."""
+
+    def __init__(self, found: int):
+        super().__init__(f"the database holds schema {found}, newer than the {SCHEMA_VERSION} this version builds")
+        self.found = found
+
+
+def statements(script: str):
+    """A script's statements one at a time, so they run inside the caller's transaction (`executescript`
+    commits). Each item is exactly one complete statement: a `;` ends one only where SQLite's own tokenizer
+    says the text so far is complete, so a trigger's body, a quoted `;` and a comment keep it whole, and
+    several statements on one line come apart. Comments and blanks after the last statement are dropped."""
+    start = 0
+    for end, char in enumerate(script):
+        if char == ";" and sqlite3.complete_statement(script[start : end + 1]):
+            item = script[start : end + 1].strip()
+            start = end + 1
+            if _WORDS.sub("", item):  # a lone ";" or a comment with one is no statement
+                yield item
+    rest = script[start:]
+    if _COMMENTS.sub("", rest).strip():
+        raise ValueError(f"a statement does not end: {rest.strip()[:60]!r}")
+
+
+_COMMENTS = re.compile(r"--[^\n]*|/\*.*?(?:\*/|$)", re.S)
+_WORDS = re.compile(r"--[^\n]*|/\*.*?(?:\*/|$)|[\s;]+", re.S)
+# One token of stored SQL: a comment, a quoted name or string, a punctuation mark, or a word.
+_TOKEN = re.compile(r"""--[^\n]*|/\*.*?\*/|'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]|[(),;=]|[^\s'"`\[(),;=]+""", re.S)
+
+
+def normalized(sql: str) -> str:
+    """Stored SQL as readiness compares it: comments dropped, whitespace collapsed, and words in lower case,
+    all outside quoted text, which stays as written. The same definition typed in another case or layout is
+    equal; a changed word, name, number or literal is not."""
+    parts: list[tuple[str, bool]] = []
+    for token in _TOKEN.findall(sql):
+        if token.startswith(("--", "/*")):
+            continue
+        punct = token in "(),;="
+        parts.append((token if token[0] in "'\"`[" else token.lower(), punct))
+    out = ""
+    for i, (text, punct) in enumerate(parts):
+        out += text if i == 0 or punct or parts[i - 1][1] else " " + text
+    return out
+
+
+class Column(NamedTuple):
+    """One column as `pragma table_xinfo` reports it."""
+
+    type: str
+    notnull: int
+    default: str | None
+    pk: int
+    hidden: int
+
+    def __str__(self) -> str:
+        return (
+            self.type
+            + (" not null" if self.notnull else "")
+            + ("" if self.default is None else f" default {self.default}")
+            + (f" primary key #{self.pk}" if self.pk else "")
+            + (" hidden" if self.hidden else "")
+        )
+
+
+class IndexShape(NamedTuple):
+    """One index as `pragma index_list` and `index_xinfo` report it: the table, whether it is unique, what made it
+    (`c` create index, `u` unique constraint, `pk` primary key), whether it is partial, and its key columns."""
+
+    table: str
+    unique: int
+    origin: str
+    partial: int
+    keys: tuple[tuple[str | None, int, str], ...]
+
+    def __str__(self) -> str:
+        keys = ", ".join(f"{name}{' desc' if desc else ''}{'' if coll == 'BINARY' else f' collate {coll}'}" for name, desc, coll in self.keys)
+        return f"{'unique ' if self.unique else ''}{'partial ' if self.partial else ''}index ({self.origin}) on {self.table}({keys})"
+
+
+class Shape(NamedTuple):
+    """What a database's schema is, as readiness compares it. `objects` maps (type, name) to the normalized
+    text of an index, trigger, view or virtual table, and to None for the rest: a table's own text is not
+    compared, because `alter table add column` rewrites it, and SQLite's own objects (autoindexes, the
+    full-text shadow tables) are known by name, columns and keys alone."""
+
+    objects: dict[tuple[str, str], str | None]
+    columns: dict[str, dict[str, Column]]
+    indexes: dict[str, IndexShape]
+
+
+def differences(have: Shape, want: Shape) -> list[str]:
+    """What `have` lacks or defines otherwise than `want`, one line per thing, each naming the object.
+    What `have` holds beyond `want` does not count."""
+    wrong: list[str] = []
+    for (kind, name), sql in sorted(want.objects.items(), key=str):
+        if (kind, name) not in have.objects:
+            wrong.append(f"{kind} {name} is missing")
+        elif have.objects[kind, name] != sql:
+            wrong.append(f"{kind} {name} is defined differently")
+    for table, columns in sorted(want.columns.items()):
+        if table not in have.columns:
+            continue  # reported as a missing table
+        for column, shape in columns.items():
+            if column not in have.columns[table]:
+                wrong.append(f"column {table}.{column} is missing")
+            elif have.columns[table][column] != shape:
+                wrong.append(f"column {table}.{column} is {have.columns[table][column]}, not {shape}")
+    for name, shape in sorted(want.indexes.items()):
+        if name not in have.indexes:
+            if not any(w.startswith(f"index {name} ") for w in wrong):
+                wrong.append(f"index {name} is missing")
+        elif have.indexes[name] != shape:
+            wrong.append(f"index {name} is {have.indexes[name]}, not {shape}")
+    return wrong
+
+
+@functools.cache
+def reference() -> Shape:
+    """What a database this code built holds. Made once by building a store in memory, so it is this code's
+    `SCHEMA`, `_migrate` and `FTS` and cannot drift from them."""
+    ref = Store(":memory:")
+    try:
+        return ref.snapshot()
+    finally:
+        ref.db.close()
+
+
+def fts5_available() -> bool:
+    """Whether this SQLite has FTS5, asked of a connection of its own so no build is involved. A failure that
+    is not a missing module is raised: it is not an answer."""
+    conn = sqlite3.connect(":memory:")
+    try:
+        conn.execute("create virtual table probe using fts5(x)")
+        return True
+    except sqlite3.OperationalError as err:
+        if "no such module" in str(err):
+            return False
+        raise
+    finally:
+        conn.close()
+
+
 class Store:
     def __init__(self, path: str):
         self.path = path
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
         self.lock = threading.RLock()
-        conn = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
-        conn.row_factory = sqlite3.Row
-        self.db = GuardedDB(conn, self.lock)
-        self.db.execute("pragma journal_mode=wal")
-        self.db.execute("pragma synchronous=normal")
-        self.db.executescript(SCHEMA)
-        self._migrate()
-        self.fts = self._index(FTS, "memories_fts", "porter")
         # Set on every write that can change a record's text; the embedding worker waits on it.
         self.changed = threading.Event()
         self._savepoints = itertools.count()
+        conn = sqlite3.connect(path, check_same_thread=False, isolation_level=None, timeout=OPEN_WAIT_S)
+        conn.row_factory = sqlite3.Row
+        self.db = GuardedDB(conn, self.lock)
+        self.db.execute("pragma synchronous=normal")
+        try:
+            self.fts = self._build()
+        except BaseException:
+            conn.close()
+            raise
+        # After the commit: WAL cannot be entered inside a transaction, and a refused database is never touched.
+        self.db.execute("pragma journal_mode=wal")
+
+    def _build(self) -> bool:
+        """The schema, its migrations and the version stamp as one writer transaction, from the version
+        read to the commit. `begin immediate` takes the write lock first, so a newer process that has
+        upgraded the database is seen, never raced: this one refuses it with nothing written, and one
+        that has not waits. Any error rolls the whole of it back, so a migration is all or nothing.
+        Returns whether the full-text index exists: false only for a SQLite without FTS5, and any other failure
+        of a step ends the build, because a build that went on without a step would be stamped as complete."""
+        fts = fts5_available()  # asked first: the one failure a build tolerates, so no build step may be mistaken for it
+        self.db.execute("begin immediate")
+        try:
+            found = self.db.execute("pragma user_version").fetchone()[0]
+            if found > SCHEMA_VERSION:
+                raise SchemaTooNew(found)
+            for sql in statements(SCHEMA):
+                self.db.execute(sql)
+            self._migrate()
+            if fts:
+                self._index(FTS, "memories_fts", "porter")
+            self.db.execute(f"pragma user_version={SCHEMA_VERSION}")
+            self.db.execute("commit")
+        except BaseException:
+            if self.db.conn.in_transaction:
+                self.db.execute("rollback")
+            raise
+        return fts
 
     def _migrate(self) -> None:
         """Columns added after a database was created. Existing records start at revision 1."""
-        added = {
-            "memories": ("revision", "integer not null default 1"),
-            "anchors": ("unavailable_since", "text"),
-            "receipts": ("expired_at", "text"),
-            "evidence": ("anchor", "text"),
-        }
-        for table, (column, decl) in added.items():
-            if column not in {r[1] for r in self.db.execute(f"pragma table_info({table})")}:
+        for table, (column, decl) in ADDED_COLUMNS.items():
+            if column not in self._columns(table):
                 self.db.execute(f"alter table {table} add column {column} {decl}")
                 if table == "evidence":
                     self._mark_anchor_evidence()
         # When usage counting began: before that, "not returned in 30 days" would mean "not counted yet".
         if not self.db.execute("select 1 from audit where action='usage-start' limit 1").fetchone():
             self.audit("system", "usage-start")
+
+    def _columns(self, table: str) -> set[str]:
+        return {r[1] for r in self.db.execute(f"pragma table_info({table})")}
 
     def _mark_anchor_evidence(self) -> None:
         """Rows `report_anchor` filed before evidence carried its anchor, known by the quote it writes."""
@@ -479,20 +666,17 @@ class Store:
             self.audit(client, "rejected", namespace, record_id, f"{hit[0]}: {hit[1]}")
             raise Refused(*hit)
 
-    def _index(self, ddl: str, table: str, tokenizer: str) -> bool:
-        """Create the full-text index, or rebuild one made with another tokenizer. False when this
-        SQLite has no FTS5, and search then falls back to LIKE."""
-        try:
-            row = self.db.execute("select sql from sqlite_master where type='table' and name=?", (table,)).fetchone()
-            stale = row is not None and tokenizer not in row[0]
-            if stale:
-                self.db.execute(f"drop table {table}")
-            self.db.executescript(ddl)
-            if stale:
-                self.db.execute(f"insert into {table}({table}) values ('rebuild')")
-            return True
-        except sqlite3.OperationalError:
-            return False
+    def _index(self, ddl: str, table: str, tokenizer: str) -> None:
+        """Create the full-text index, or rebuild one made with another tokenizer. Only called when this
+        SQLite has FTS5, so an error here is an error of the build and is raised."""
+        row = self.db.execute("select sql from sqlite_master where type='table' and name=?", (table,)).fetchone()
+        stale = row is not None and tokenizer not in row[0]
+        if stale:
+            self.db.execute(f"drop table {table}")
+        for sql in statements(ddl):
+            self.db.execute(sql)
+        if stale:
+            self.db.execute(f"insert into {table}({table}) values ('rebuild')")
 
     # ------------------------------------------------------------- helpers
     def _row(self, r: sqlite3.Row) -> dict:
@@ -1267,6 +1451,50 @@ class Store:
         q = self.db.execute("select status, count(*) from jobs group by status").fetchall()
         size = os.path.getsize(self.path) if os.path.exists(self.path) else 0
         return {"memories": n, "candidates": cand, "jobs": {r[0]: r[1] for r in q}, "db_bytes": size, "fts5": self.fts, "namespaces": len(self.namespaces())}
+
+    def snapshot(self) -> Shape:
+        """This database's schema in the shape `reference` has."""
+        objects: dict[tuple[str, str], str | None] = {}
+        columns: dict[str, dict[str, Column]] = {}
+        indexes: dict[str, IndexShape] = {}
+        with self.lock:
+            rows = self.db.execute("select type, name, sql from sqlite_master where name not like 'sqlite!_%' escape '!' or name like 'sqlite!_autoindex!_%' escape '!'").fetchall()
+            for r in rows:
+                text = normalized(r["sql"]) if r["sql"] else None
+                keeps = r["type"] in ("index", "trigger", "view") or (r["type"] == "table" and (text or "").startswith("create virtual table"))
+                objects[r["type"], r["name"]] = text if keeps else None
+            for kind, name in sorted(objects):
+                if kind != "table":
+                    continue
+                quoted = name.replace('"', '""')
+                try:
+                    columns[name] = {r["name"]: Column(r["type"].lower(), r["notnull"], r["dflt_value"], r["pk"], r["hidden"]) for r in self.db.execute(f'pragma table_xinfo("{quoted}")')}
+                    listed = self.db.execute(f'pragma index_list("{quoted}")').fetchall()
+                    for ix in listed:
+                        iq = ix["name"].replace('"', '""')
+                        keys = tuple((k["name"], k["desc"], k["coll"]) for k in self.db.execute(f'pragma index_xinfo("{iq}")') if k["key"])
+                        indexes[ix["name"]] = IndexShape(name, ix["unique"], ix["origin"], ix["partial"], keys)
+                except sqlite3.OperationalError:
+                    columns.setdefault(name, {})  # a virtual table whose shadow tables are gone: its columns cannot be read
+        return Shape(objects, columns, indexes)
+
+    def readiness(self) -> dict:
+        """`schema`: the version the database holds. `ready`: it is the version this code builds and its schema
+        equals what this code builds (`reference`): every table, index, trigger, view and virtual table, every
+        column with its type, NOT NULL, default and primary key, every index with its uniqueness and keys, and
+        the text of every index, trigger, view and virtual table. A definition changed in place is not ready.
+        Anything the database holds beyond that does not count. `reason` names what is wrong. The build does not
+        repair a changed definition: `create ... if not exists` keeps it, and a table rebuild to put it right
+        copies data on a schema someone else edited, so it is reported and the updater stops."""
+        try:
+            with self.lock:
+                version = self.db.execute("pragma user_version").fetchone()[0]
+                have = self.snapshot()
+        except sqlite3.Error as err:
+            return {"ready": False, "schema": None, "reason": f"the database did not answer ({type(err).__name__})"}
+        wrong = [] if version == SCHEMA_VERSION else [f"schema {version}, not {SCHEMA_VERSION}"]
+        wrong += differences(have, reference())
+        return {"ready": not wrong, "schema": version, **({"reason": "; ".join(wrong)} if wrong else {})}
 
     def integrity(self) -> str:
         return self.db.execute("pragma integrity_check").fetchone()[0]
