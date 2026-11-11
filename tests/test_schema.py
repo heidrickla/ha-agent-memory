@@ -412,6 +412,25 @@ def mutate_object(store: st.Store, kind: str, name: str) -> None:
         store.db.execute(f'drop {kind} "{quoted}"')
 
 
+@pytest.mark.parametrize("error", [sqlite3.OperationalError("vtable constructor failed: memories_fts"), sqlite3.DatabaseError("database disk image is malformed")])
+def test_a_table_whose_columns_cannot_be_read_is_named_whatever_error_sqlite_raises_for_it(monkeypatch, error):
+    """SQLite versions differ in the error a full-text table with a missing shadow table raises (the forge's
+    runner raised DatabaseError where others raise OperationalError or nothing), so the error is injected."""
+    store = fresh_store()
+    st.reference()  # built before the error is injected: the reference is this code's, read without it
+    real = st.GuardedDB.execute
+
+    def execute(self, sql, params=()):
+        if sql.startswith('pragma table_xinfo("memories_fts")'):
+            raise error
+        return real(self, sql, params)
+
+    monkeypatch.setattr(st.GuardedDB, "execute", execute)
+    answer = store.readiness()
+    assert answer["ready"] is False and answer["schema"] == st.SCHEMA_VERSION, answer
+    assert "column memories_fts." in answer["reason"] and "did not answer" not in answer["reason"], answer
+
+
 def test_every_table_index_trigger_and_view_of_the_reference_is_required():
     objects = st.reference().objects
     assert len(objects) > 25

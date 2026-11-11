@@ -1474,8 +1474,12 @@ class Store:
                         iq = ix["name"].replace('"', '""')
                         keys = tuple((k["name"], k["desc"], k["coll"]) for k in self.db.execute(f'pragma index_xinfo("{iq}")') if k["key"])
                         indexes[ix["name"]] = IndexShape(name, ix["unique"], ix["origin"], ix["partial"], keys)
-                except sqlite3.OperationalError:
-                    columns.setdefault(name, {})  # a virtual table whose shadow tables are gone: its columns cannot be read
+                except sqlite3.DatabaseError:
+                    # A virtual table whose shadow tables are gone: its columns cannot be read. Which error SQLite
+                    # raises for it depends on its version and on the shadow table (an OperationalError, or a
+                    # DatabaseError for a corrupt virtual table), so every database error of this one table is the
+                    # same answer; the missing objects are named by the comparison.
+                    columns.setdefault(name, {})
         return Shape(objects, columns, indexes)
 
     def readiness(self) -> dict:
