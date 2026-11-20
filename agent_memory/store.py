@@ -1114,12 +1114,12 @@ class Store:
         return self.search(question, [namespace], limit=limit)
 
     def basis_for(self, namespace: str, question: str) -> str:
-        """A digest of the records that answer this question, as they stand right now.
+        """A digest of the records that answer this question, as they stand right now."""
+        return self.source_basis(self.sources_for(namespace, question))
 
-        Comparing this to the stored `basis` is how staleness is known without a model: it moves
-        when a source record is edited and when a new record starts matching.
-        """
-        rows = self.sources_for(namespace, question)
+    @staticmethod
+    def source_basis(rows: list[dict]) -> str:
+        """Digest the same source records that the answer cites."""
         # The CONTENT is digested, not just the id and the timestamp. `now_iso` has second
         # resolution, so a record edited within the same second keeps its `updated_at`, and a
         # timestamp-only basis would call the answer fresh while the material under it had changed.
