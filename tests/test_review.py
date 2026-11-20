@@ -239,6 +239,17 @@ def test_expiry_runs_without_a_live_model(tmp_path):
     assert out["error"] == "model server unavailable" and out["expired"] == 1 and status(app, old) == "deleted"
 
 
+def test_agent_candidates_cannot_block_candidate_expiry(tmp_path):
+    app = app_with(tmp_path, lambda title, user: verdict("keep"), up=False)
+    older = [candidate(app, f"Agent record {i}", "Keep this pending.", at=days_ago(31)) for i in range(500)]
+    expired = extracted_candidate(app, "Expired extract", days_ago(30))
+    young = extracted_candidate(app, "Young extract", days_ago(1))
+
+    assert app.reviewer.run()["expired"] == 1
+    assert status(app, expired) == "deleted"
+    assert all(status(app, rid) == "candidate" for rid in [*older, young])
+
+
 def test_candidate_expiry_days_defaults_to_14_and_0_turns_it_off(tmp_path):
     (tmp_path / "a").mkdir()
     (tmp_path / "b").mkdir()

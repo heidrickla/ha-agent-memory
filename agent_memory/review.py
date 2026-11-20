@@ -32,6 +32,7 @@ import urllib.error
 
 import embed
 from filters import redact
+from store import EXTRACTION_TAG_PREFIX
 
 LOG = logging.getLogger("agent-memory.review")
 REVIEW_VERSION = "review-v1"
@@ -87,7 +88,7 @@ def day(iso: str | None) -> str:
 
 def extracted(cand: dict) -> bool:
     """Written by the enrichment model from session notes, not stored by an agent."""
-    return (cand.get("enrichment") or "").startswith("extract")
+    return (cand.get("enrichment") or "").startswith(EXTRACTION_TAG_PREFIX)
 
 
 def render(cand: dict, nbrs: list[dict]) -> str:
@@ -149,11 +150,7 @@ class Reviewer:
             return 0
         cutoff = (dt.datetime.now(dt.UTC) - dt.timedelta(days=self.expiry_days)).isoformat(timespec="seconds")
         n = 0
-        for cand in self.store.pending_candidates(limit):
-            if not (cand.get("created_at") or "") < cutoff:
-                break
-            if not extracted(cand):
-                continue
+        for cand in self.store.pending_candidates(limit, extracted_before=cutoff):
             detail = f"{REVIEW_VERSION} expired: extracted {day(cand.get('created_at'))}, not promoted in {self.expiry_days} days"
             if self.store.forget_candidate(cand["id"], cand["revision"], "review", detail):
                 n += 1
