@@ -54,7 +54,7 @@ All optional. The numeric and model options have built-in defaults.
 | `hubs` | none | Namespaces whose search and task match reach every other repository namespace. |
 | `namespace_renames` | none | `{from, to}` owner prefixes moved at start after an owner rename. |
 | `review_at` | `03:00` | Local time of the nightly candidate review; `off` turns it off. |
-| `candidate_expiry_days` | 14 | Days an extracted candidate waits for review before the nightly review forgets it; `0` off. |
+| `candidate_expiry_days` | 14 | Days an extracted or submitted candidate waits for review before the nightly review forgets it; `0` off. |
 | `summary_candidates` | `false` | Keep each session's closing summary as a candidate. |
 | `anchor_sweep_hours` | 6 | Interval of the entity anchor check, 1 to 168. |
 | `context_budget_tokens`, `hard_context_limit_tokens` | 4000, 8000 | Default and maximum `project_context` packet. |
@@ -87,7 +87,8 @@ All optional. The numeric and model options have built-in defaults.
 
 | | |
 |---|---|
-| Status | set by the server: `memory_store` writes `active`; extraction and import write `candidate` through `Store.store_candidate`; a session close's summary is a `candidate` when the `summary_candidates` option is on, and is not kept otherwise (extraction reads it in the notes). States `active`, `candidate`, `superseded`, `deleted`; `memory_update` moves `candidate` to `active` and back; only a supersession makes `superseded` and only `memory_forget` makes `deleted` |
+| Status | set by the server: `memory_store` writes `active`. Client submissions, extraction and import write `candidate` through `Store.store_candidate`. A session close's summary is a `candidate` when `summary_candidates` is on. `memory_update` moves between `candidate` and `active`. Supersession makes `superseded` and `memory_forget` makes `deleted`. |
+| Candidate submission | `memory_candidate_add` or `POST /api/candidate_add` with the `write` scope. Requires `namespace`, `title` and `content`. Accepts optional `type`, `topics`, `source_session`, `source_line` and `agent` (set by the token). Refuses status and other fields outside this contract. Exact trimmed content already held by an active record or pending candidate returns `code: duplicate` and `matching_id` (REST 409 or MCP `isError`). |
 | Writer | a token client's name replaces `agent`; only a token client writes |
 | Revision | an integer on every record, advanced by every mutation (content, anchors, anchor state, evidence, status, supersession, forget, rename). `memory_update(id, revision, changes)` applies only at that revision, anchors and status in the same transaction; a mismatch returns `revision` and `current` (MCP `isError`, REST 409) |
 | Transactions | each mutation and the reads it depends on commit together: an update, a store with its supersession, an anchor report with its evidence, an extraction's candidates with the job's completion, an answer with its job's. Every statement runs under the store lock, so no read sees another thread's open transaction |
@@ -154,7 +155,7 @@ Measure a retrieval change offline before shipping it: `python tools/retrieval-e
 
 ## Candidate review
 
-Each night at `review_at` (local `HH:MM`; absent means 03:00, `off` turns it off) the enrichment model reads every pending candidate beside the five records nearest it that its namespace's search reaches (active records, and candidates written earlier) and returns one verdict. It forgets; it never promotes. Before the verdicts, an extracted candidate still pending `candidate_expiry_days` (default 14, `0` off) after it was written is forgotten, whether or not a model is live; candidates an agent stored never expire. `POST /api/review` (the `delete` scope) runs it at once; `/health` `candidate_review` carries the last run.
+Each night at `review_at` (local `HH:MM`; absent means 03:00, `off` turns it off) the enrichment model reads every pending candidate beside the five records nearest it that its namespace's search reaches (active records, and candidates written earlier) and returns one verdict. A reviewer can forget a candidate. Promotion requires `memory_update`. Before the verdicts, the review forgets extracted and submitted candidates still pending `candidate_expiry_days` (default 14, `0` off) after creation, even when the model is offline. `POST /api/review` (the `delete` scope) runs it at once; `/health` `candidate_review` carries the last run.
 
 | Verdict | Applied when | Effect |
 |---|---|---|

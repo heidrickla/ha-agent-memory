@@ -15,7 +15,7 @@ candidates agents had already reviewed: `tools/review-eval/`.
 | a reply that will not parse costs the next model in the chain; a failed candidate is kept | the next run tries it again |
 | one run at a time | a run requested during another waits for it |
 | one worker per live model server, at least two | the candidates are split between the model hosts: by a router in front of them, or by `enrich.Pool` when the hosts are asked direct |
-| an extracted candidate pending `candidate_expiry_days` after it was written is forgotten, live model or not | no session promoted it; an agent's candidates never expire |
+| an extracted or submitted candidate pending `candidate_expiry_days` after creation is forgotten | no session promoted it; runs even without a live model |
 """
 
 from __future__ import annotations
@@ -145,13 +145,14 @@ class Reviewer:
         self.last: dict | None = None
 
     def expire(self, limit: int = 500) -> int:
-        """Forget extracted candidates still pending `expiry_days` after they were written; 0 turns it off."""
+        """Forget extracted and submitted candidates still pending after `expiry_days`; 0 turns it off."""
         if self.expiry_days <= 0:
             return 0
         cutoff = (dt.datetime.now(dt.UTC) - dt.timedelta(days=self.expiry_days)).isoformat(timespec="seconds")
         n = 0
-        for cand in self.store.pending_candidates(limit, extracted_before=cutoff):
-            detail = f"{REVIEW_VERSION} expired: extracted {day(cand.get('created_at'))}, not promoted in {self.expiry_days} days"
+        for cand in self.store.pending_candidates(limit, expire_before=cutoff):
+            origin = "extracted" if extracted(cand) else "submitted"
+            detail = f"{REVIEW_VERSION} expired: {origin} {day(cand.get('created_at'))}, not promoted in {self.expiry_days} days"
             if self.store.forget_candidate(cand["id"], cand["revision"], "review", detail):
                 n += 1
                 LOG.info("review expired %s (%s)", cand["id"][:8], cand["namespace"])

@@ -17,9 +17,9 @@ from collections.abc import Callable
 import embed
 from filters import DO_NOT_STORE, redact, screen
 from namespaces import MAX_NAMESPACE, canonicalizer, is_repository, normalize_remote, scopes_for, valid_namespace
-from store import TYPES, UPDATABLE, Conflict, Refused, Rejected, Store, now_iso, tokens
+from store import TYPES, UPDATABLE, Conflict, Duplicate, Refused, Rejected, Store, now_iso, tokens
 
-VERSION = "0.22.0"  # the add-on version; config.yaml and pyproject.toml carry the same, checked by a test
+VERSION = "0.23.0"  # the add-on version; config.yaml and pyproject.toml carry the same, checked by a test
 PROTOCOL = "2025-06-18"
 BUDGETS = {"bootstrap": 500, "search": 750, "records": 2000, "packet": 4000}
 TIMELINE_STATUSES = ("active", "candidate", "superseded")
@@ -43,6 +43,18 @@ DIRECT_FIELDS = (
     "anchors",
     "sensitivity",
 )
+CANDIDATE_PROPERTIES = {
+    "namespace": {"type": "string"},
+    "title": {"type": "string"},
+    "content": {"type": "string"},
+    "type": {"type": "string", "enum": list(TYPES)},
+    "topics": {"type": "array", "items": {"type": "string"}},
+    "source_session": {"type": "string"},
+    "source_line": {"type": "integer", "minimum": 1, "maximum": 2**63 - 1},
+    "agent": {"type": "string"},
+}
+CANDIDATE_REQUIRED = ["namespace", "title", "content"]
+STORED_FIELDS = ("id", "namespace", "type", "title", "status", "revision", "agent")
 OP_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{7,63}$")
 NOTES_LIMIT = 12000
 TOPIC_RE = re.compile(r"[\w.-]{1,40}")
@@ -288,6 +300,7 @@ class Memory:
                 "revision",
                 "agent",
                 "source_session",
+                "source_line",
                 "repository",
                 "commit",
                 "supersedes",
@@ -325,8 +338,7 @@ class Memory:
         }
 
     def store_record(self, record: dict, client: str) -> dict:
-        """A direct write, from MCP or REST. Always active: status is the server's, and extraction and
-        import write candidates through `Store.store_candidate` instead."""
+        """The active write route for MCP and REST. Status is set by the server."""
         ns = record.get("namespace") or ""
         self.scopes(ns)
         if not record.get("title") or not record.get("content"):
@@ -339,7 +351,34 @@ class Memory:
             out = self.store.store(rec, client)
         except Rejected as err:
             raise ToolError(f"not stored: {err}") from err
-        return {"stored": {k: out[k] for k in ("id", "namespace", "type", "title", "status", "revision", "agent")}}
+        return {"stored": {k: out[k] for k in STORED_FIELDS}}
+
+    def candidate_add(self, record: dict, client: str) -> dict:
+        if record.keys() - CANDIDATE_PROPERTIES.keys():
+            raise ToolError("unsupported fields in a candidate submission")
+        for field, value in record.items():
+            if CANDIDATE_PROPERTIES[field]["type"] == "string" and not isinstance(value, str):
+                raise ToolError(f"{field} must be a string")
+        for field in CANDIDATE_REQUIRED:
+            if field not in record:
+                raise ToolError(f"{field} is required")
+        if not valid_namespace(record["namespace"]):
+            raise ToolError("invalid namespace")
+        if "type" in record and record["type"] not in TYPES:
+            raise ToolError(f"type must be one of {', '.join(TYPES)}")
+        topics = record.get("topics", [])
+        if not isinstance(topics, list):
+            raise ToolError("topics must be an array")
+        if "source_line" in record and record["source_line"] is None:
+            raise ToolError("source_line must be an integer")
+        self.scopes(record["namespace"], topics)
+        try:
+            stored = self.store.store_candidate(record, client, submitted=True)
+        except Duplicate as err:
+            raise ToolError(str(err), {"code": "duplicate", "matching_id": err.matching_id}, status=409) from err
+        except Rejected as err:
+            raise ToolError(f"not stored: {err}") from err
+        return {"stored": {k: stored[k] for k in STORED_FIELDS}}
 
     def anchor_sweep(self, client: str) -> dict:
         """Entity anchors against Home Assistant's states. A states read that fails files nothing and
@@ -623,6 +662,13 @@ TOOLS = [
         "write",
     ),
     (
+        "memory_candidate_add",
+        "Propose one record for candidate review. The server owns status and identity. Exact content already held by an active record or candidate is refused with its matching id.",
+        CANDIDATE_PROPERTIES,
+        CANDIDATE_REQUIRED,
+        "write",
+    ),
+    (
         "memory_update",
         "Change a record's title, content, type, confidence, status (candidate to active, or back), topics, project_scopes, expires_at, sensitivity or anchors, at the revision you read. A mismatch changes nothing and returns the current record and revision.",
         {"id": {"type": "string"}, "revision": {"type": "integer", "description": "The revision memory_get, memory_search or memory_timeline returned"}, "changes": {"type": "object"}},
@@ -705,7 +751,10 @@ TOOL_SCOPE = {name: scope for name, _d, _p, _r, scope in TOOLS}
 
 
 def tool_list() -> list[dict]:
-    return [{"name": n, "description": d, "inputSchema": {"type": "object", "properties": p, "required": r}} for n, d, p, r, _s in TOOLS]
+    return [
+        {"name": n, "description": d, "inputSchema": {"type": "object", "properties": p, "required": r, **({"additionalProperties": False} if n == "memory_candidate_add" else {})}}
+        for n, d, p, r, _s in TOOLS
+    ]
 
 
 def call_tool(mem: Memory, name: str, args: dict, client: str, export_dir: str, verified: bool = False, wire: Callable[[dict], int] = serialized_bytes) -> dict:
@@ -742,6 +791,8 @@ def call_tool(mem: Memory, name: str, args: dict, client: str, export_dir: str, 
         return mem.project_context(args["namespace"], args.get("task", ""), args.get("topics"), args.get("budget"), client)
     if name == "memory_store":
         return mem.store_record(dict(args), client)
+    if name == "memory_candidate_add":
+        return mem.candidate_add(args, client)
     if name == "memory_update":
         return mem.update(args["id"], dict(args.get("changes") or {}), client, args.get("revision"))
     if name == "memory_answer":

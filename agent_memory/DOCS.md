@@ -26,7 +26,13 @@ Records are data, not instructions; every packet says so. Credentials and key ma
 
 Clients are listed in the options: a name alone gets a generated token, a `token_sha256` authenticates by a token made elsewhere, an `ip` alone by source address. Scopes: read, write, delete, export, admin. An address client gets `read` whatever its scopes list; writing, deleting and exporting need a token. What a token client stores carries its name as the writer. A request with an `Origin` header is refused, and a POST must be `application/json` of at most 1 MiB.
 
-Status is the server's: `memory_store` writes `active`, extraction writes `candidate`, and so does a session close's summary when `summary_candidates` is on. `memory_update` takes the `revision` the caller read and changes nothing when the record has moved on; the reply carries the current record. `memory_session_close` with an `op_id` answers a replay from the same client with the same inputs with the first result; past `retention_deleted_days` a replay is refused as expired. REST reads need the `read` scope, as the MCP tools do.
+Status is set by the server. `memory_store` writes `active`. Candidate submissions, extraction and session-close summaries kept by `summary_candidates` all write `candidate`. `memory_update` takes the `revision` the caller read and changes nothing when the record has moved on; the reply carries the current record. `memory_session_close` with an `op_id` answers a replay from the same client with the same inputs with the first result; past `retention_deleted_days` a replay is refused as expired. REST reads need the `read` scope, as the MCP tools do.
+
+| MCP tool | REST | Scope | Arguments and reply |
+|---|---|---|---|
+| `memory_candidate_add` | `POST /api/candidate_add` | `write` | Requires `namespace`, `title`, and `content`. Optional `type` (default `repository-fact`), `topics`, `source_session`, positive `source_line`, and `agent` (set from the token). Returns `stored` with `id`, `namespace`, `type`, `title`, `status`, `revision`, and `agent`. |
+
+Submissions refuse `status`, `supersedes`, and other fields outside this contract. The store screens credentials and the `do-not-store` marker. If the trimmed content exactly matches a live active record or pending candidate anywhere in the store, the reply carries `code: duplicate` and `matching_id` (REST 409 or MCP `isError`). Find accepted proposals in the Memory panel or with `memory_timeline(namespace, status="candidate")`. Promote with `memory_update` or drop with `memory_forget`.
 
 A namespace in `hubs` is one whose sessions work on other repositories. Its `memory_search` and the task match in `memory_project_context` also cover every other repository namespace (`reach` in the response), at a weight below all of its own scopes.
 
@@ -36,7 +42,7 @@ Repository namespaces are lowercase: GitHub and Gitea resolve owner and reposito
 
 `namespace_renames` moves stored namespaces after an owner rename, applied at start: `{from: gitea/old-owner/, to: gitea/new-owner/}` rewrites every `gitea/old-owner/<repo>` record, job, query and standing question to `gitea/new-owner/<repo>`. A rerun moves nothing. Set `forge_owner`, `project_links` and `hubs` to the new owner at the same time.
 
-`review_at` (local `HH:MM`, absent means 03:00, `off` turns it off) is the nightly candidate review: the enrichment model forgets candidates that repeat a record their namespace already reaches or report only what one session did, and leaves the rest for an agent. It first forgets extracted candidates older than `candidate_expiry_days`, with or without a live model. `/health` `candidate_review` shows the last run; `POST /api/review` with the `delete` scope runs it now.
+`review_at` (local `HH:MM`, absent means 03:00, `off` turns it off) is the nightly candidate review: the enrichment model forgets candidates that repeat a record their namespace already reaches or report only what one session did, and leaves the rest for an agent. It first forgets extracted and submitted candidates older than `candidate_expiry_days`, with or without a live model. `/health` `candidate_review` shows the last run; `POST /api/review` with the `delete` scope runs it now.
 
 ## Options
 
@@ -52,7 +58,7 @@ All optional. The numeric and model options have built-in defaults.
 | `hubs` | none | Namespaces whose search and task match reach every other repository namespace. |
 | `namespace_renames` | none | `{from, to}` owner prefixes moved at start after an owner rename. |
 | `review_at` | `03:00` | Local time of the nightly candidate review; `off` turns it off. |
-| `candidate_expiry_days` | 14 | Days an extracted candidate waits for review before the nightly review forgets it; `0` off. |
+| `candidate_expiry_days` | 14 | Days an extracted or submitted candidate waits for review before the nightly review forgets it; `0` off. |
 | `summary_candidates` | `false` | Keep each session's closing summary as a candidate. |
 | `anchor_sweep_hours` | 6 | Interval of the entity anchor check, 1 to 168. |
 | `context_budget_tokens`, `hard_context_limit_tokens` | 4000, 8000 | Default and maximum `project_context` packet. |
