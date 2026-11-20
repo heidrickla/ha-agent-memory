@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import contextlib
 import datetime as dt
-import errno
 import functools
 import hashlib
 import itertools
@@ -20,17 +19,21 @@ import stat
 import threading
 import unicodedata
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import NamedTuple
+from typing import NamedTuple, TextIO
 
 # The add-on and the tests import modules top-level; the offline eval imports `agent_memory.store`.
 if __package__:
     from .filters import masked, screen, screen_fields, secret, url_credentials
+    from .namespaces import is_legacy_markdown_name
 else:
     from filters import masked, screen, screen_fields, secret, url_credentials
+    from namespaces import is_legacy_markdown_name
 
 EXTRACTION_TAG_PREFIX = "extract"
+EXPORT_JSONL = "memories.jsonl"
+EXPORT_NAME_RE = re.compile(r"namespace-[0-9a-f]{64}\.md")
 
 TYPES = (
     "architectural-decision",
@@ -582,6 +585,7 @@ class Store:
         self.path = path
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
         self.lock = threading.RLock()
+        self._export_lock = threading.Lock()
         # Set on every write that can change a record's text; the embedding worker waits on it.
         self.changed = threading.Event()
         self._savepoints = itertools.count()
@@ -1583,43 +1587,71 @@ class Store:
 
     # ------------------------------------------------------------- export
     def export(self, out_dir: str) -> dict:
-        os.makedirs(out_dir, exist_ok=True)
-        with self.lock:
-            rows = [self._row(r) for r in self.db.execute("select * from memories where deleted_at is null order by namespace, created_at").fetchall()]
-        with open(os.path.join(out_dir, "memories.jsonl"), "w", encoding="utf-8") as fh:
+        with self._export_lock:
+            with self.lock:
+                rows = [self._row(r) for r in self.db.execute("select * from memories where deleted_at is null order by namespace, created_at").fetchall()]
+            by_ns: dict[str, list[dict]] = {}
             for d in rows:
-                fh.write(json.dumps(d, ensure_ascii=False) + "\n")
-        by_ns: dict[str, list[dict]] = {}
-        for d in rows:
-            by_ns.setdefault(d["namespace"], []).append(d)
-        for ns, items in by_ns.items():
-            # Namespace components can contain underscores and Unicode, and exceed a filesystem's byte limit.
-            name = f"namespace-{hashlib.sha256(ns.encode('utf-8')).hexdigest()}.md"
-            with open(os.path.join(out_dir, name), "w", encoding="utf-8") as fh:
-                fh.write(f"# {ns}\n\n")
-                for d in items:
-                    fh.write(f"## {d['title']}\n\n{d['type']} · {d['status']} · confidence {d['confidence']:.2f} · {d['updated_at']} · {d['id']}\n\n{d['content']}\n\n")
-        for ns in by_ns:
-            self._remove_legacy_markdown(Path(out_dir), ns)
+                by_ns.setdefault(d["namespace"], []).append(d)
+            self._write_export(Path(out_dir), rows, by_ns)
         return {"records": len(rows), "namespaces": len(by_ns), "dir": out_dir}
 
     @staticmethod
-    def _remove_legacy_markdown(out_dir: Path, namespace: str) -> None:
-        path = out_dir / (namespace.replace("/", "__") + ".md")
-        heading = f"# {namespace}".encode()
-        try:
-            if not stat.S_ISREG(path.lstat().st_mode):
-                return
-            # The legacy filename could be shared with a different namespace. Check its heading.
-            with path.open("rb") as fh:
-                if fh.readline(len(heading) + 2).rstrip(b"\r\n") != heading:
-                    return
-            path.unlink()
-        except FileNotFoundError:
-            pass
-        except OSError as err:
-            if err.errno != errno.ENAMETOOLONG:
-                raise
+    def _write_export(out_dir: Path, rows: list[dict], by_ns: dict[str, list[dict]]) -> None:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        manifest = out_dir / "manifest.json"
+        journal = out_dir / ".export-pending.json"
+        previous = _read_export_manifest(manifest)
+        pending = _read_export_manifest(journal) or set()
+        # Namespace components can contain underscores and Unicode, and exceed a filesystem's byte limit.
+        names = {ns: f"namespace-{hashlib.sha256(ns.encode('utf-8')).hexdigest()}.md" for ns in by_ns}
+        current = {EXPORT_JSONL, *names.values()}
+
+        # Register names before publishing any output. Retain names from interrupted attempts until cleanup succeeds.
+        _write_export_manifest(journal, pending | current)
+        with _write_export_file(out_dir / EXPORT_JSONL) as fh:
+            for d in rows:
+                fh.write(json.dumps(d, ensure_ascii=False) + "\n")
+        for ns, items in by_ns.items():
+            with _write_export_file(out_dir / names[ns]) as fh:
+                fh.write(f"# {ns}\n\n")
+                for d in items:
+                    fh.write(f"## {d['title']}\n\n{d['type']} · {d['status']} · confidence {d['confidence']:.2f} · {d['updated_at']} · {d['id']}\n\n{d['content']}\n\n")
+
+        for name in (pending | (previous or set())) - current:
+            (out_dir / name).unlink(missing_ok=True)
+        if previous is None:
+            for path in out_dir.iterdir():
+                if is_legacy_markdown_name(path.name) and stat.S_ISREG(path.lstat().st_mode):
+                    path.unlink(missing_ok=True)
+        _write_export_manifest(manifest, current)
+        journal.unlink()
+
+
+@contextlib.contextmanager
+def _write_export_file(path: Path) -> Iterator[TextIO]:
+    # A process interruption can leave this staging file behind. Replace directory entries atomically.
+    staging = path.with_name(".export-write.tmp")
+    staging.unlink(missing_ok=True)
+    with staging.open("x", encoding="utf-8") as fh:
+        yield fh
+    staging.replace(path)
+
+
+def _read_export_manifest(path: Path) -> set[str] | None:
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    names = doc.get("files") if isinstance(doc, dict) else None
+    if not isinstance(names, list) or any(not isinstance(name, str) or (name != EXPORT_JSONL and not EXPORT_NAME_RE.fullmatch(name)) for name in names):
+        raise ValueError(f"Invalid export manifest: {path.name}")
+    return set(names)
+
+
+def _write_export_manifest(path: Path, names: set[str]) -> None:
+    with _write_export_file(path) as fh:
+        fh.write(json.dumps({"files": sorted(names)}) + "\n")
 
 
 def fts_query(text: str) -> str:
