@@ -26,10 +26,10 @@ from typing import NamedTuple, TextIO
 # The add-on and the tests import modules top-level; the offline eval imports `agent_memory.store`.
 if __package__:
     from .filters import masked, screen, screen_fields, secret, url_credentials
-    from .namespaces import is_legacy_markdown_name
+    from .namespaces import NAMESPACE_RE, is_legacy_markdown_name
 else:
     from filters import masked, screen, screen_fields, secret, url_credentials
-    from namespaces import is_legacy_markdown_name
+    from namespaces import NAMESPACE_RE, is_legacy_markdown_name
 
 EXTRACTION_TAG_PREFIX = "extract"
 EXPORT_JSONL = "memories.jsonl"
@@ -1622,10 +1622,26 @@ class Store:
             (out_dir / name).unlink(missing_ok=True)
         if previous is None:
             for path in out_dir.iterdir():
-                if is_legacy_markdown_name(path.name) and stat.S_ISREG(path.lstat().st_mode):
+                if _is_legacy_markdown_export(path):
                     path.unlink(missing_ok=True)
         _write_export_manifest(manifest, current)
         journal.unlink()
+
+
+def _is_legacy_markdown_export(path: Path) -> bool:
+    if not is_legacy_markdown_name(path.name):
+        return False
+    try:
+        if not stat.S_ISREG(path.lstat().st_mode):
+            return False
+        with path.open(encoding="utf-8", errors="replace") as fh:
+            heading = fh.readline(len(path.name) + 1).removesuffix("\n")
+    except OSError:
+        return False
+
+    # The filename alone cannot distinguish namespace separators from literal underscores.
+    namespace = heading.removeprefix("# ")
+    return heading.startswith("# ") and NAMESPACE_RE.fullmatch(namespace) is not None and path.name == namespace.replace("/", "__") + ".md"
 
 
 @contextlib.contextmanager
