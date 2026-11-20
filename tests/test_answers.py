@@ -105,6 +105,29 @@ def test_an_edited_source_makes_the_answer_stale_without_a_model(store):
     assert q["answer"], "the old answer is still readable; it is labelled, not deleted"
 
 
+def test_an_edit_after_sources_are_read_leaves_the_answer_stale(store, monkeypatch):
+    rid = record(store, "The HA VM host", "The HA VM runs on Prod-5.")
+    q = store.add_question(NS, QUESTION, "desk")
+    store.enqueue("answer", NS, {"question_id": q["id"]})
+    model = FakeOllama("On Prod-5.")
+    worker = Worker(store, OPTIONS, ollama=model)
+    sources_for = store.sources_for
+    reads = 0
+
+    def edit_after_read(namespace, question):
+        nonlocal reads
+        sources = sources_for(namespace, question)
+        reads += 1
+        if reads == 2:  # After reading the records for the model, following get_question's freshness check.
+            store.update(rid, {"content": "The HA VM now runs on Prod-3."}, "desk", store.get(rid)["revision"])
+        return sources
+
+    monkeypatch.setattr(store, "sources_for", edit_after_read)
+    assert worker.step() is True
+    assert "Prod-5" in model.calls[0]["records"]
+    assert store.get_question(q["id"])["stale"] is True
+
+
 def test_a_new_matching_record_also_makes_it_stale(store):
     record(store, "The HA VM lives on ESXi-Prod-5", "Prod-5 carries the HA VM.")
     store.add_question(NS, QUESTION, "desk")

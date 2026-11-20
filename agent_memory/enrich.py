@@ -475,9 +475,8 @@ class Worker:
     def run_answer(self, job: dict) -> int:
         """Rewrite one standing answer from the records that currently answer it.
 
-        The basis is recomputed BEFORE the model is called and stored with the answer, so a record
-        edited while the model was thinking leaves the question stale rather than marking a stale
-        answer fresh. A question with no supporting records is answered without calling the model at
+        The basis comes from the source records sent to the model, so a later edit leaves the answer
+        stale. A question with no supporting records is answered without calling the model at
         all: there is nothing to summarise, and `NOTHING_KNOWN` is the honest reply.
         """
         q = self.store.get_question(job["payload"].get("question_id", ""))
@@ -485,7 +484,7 @@ class Worker:
             self.store.job_done(job["id"], self.ollama.model)
             return 0
         sources = self.store.sources_for(q["namespace"], q["question"])
-        basis = self.store.basis_for(q["namespace"], q["question"])
+        basis = self.store.source_basis(sources)
         if not sources:
             with self.store.transaction():
                 self.store.set_answer(q["id"], NOTHING_KNOWN, self.label(self.ollama.model), [], basis)
