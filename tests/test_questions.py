@@ -98,6 +98,15 @@ def test_unrelated_questions_stay_separate(store):
     assert len(cands) == 2, f"expected two questions, got {[c['question'] for c in cands]}"
 
 
+def test_question_candidates_keep_demand_for_different_numbers_separate(store):
+    for number in (1, 2):
+        ask(store, f"Which shed contains mower number {number}?")
+        ask(store, f"Shed contains mower {number}?")
+
+    candidates = store.question_candidates([NS])
+    assert {row["question"]: row["asked"] for row in candidates} == {"1 contains mower number shed": 2, "2 contains mower number shed": 2}
+
+
 def test_context_tasks_count_as_demand(store):
     """A task asked for repeatedly is an information need whether or not it was phrased as one."""
     for _ in range(2):
