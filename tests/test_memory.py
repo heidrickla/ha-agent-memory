@@ -16,7 +16,7 @@ import filters
 import mcp
 import namespaces as ns
 import server as srv
-from store import Store
+from store import SCHEMA_VERSION, Store
 
 OPTIONS = {
     "summary_candidates": True,  # these suites cover the kept-summary path
@@ -424,7 +424,7 @@ def test_mcp_over_http_end_to_end(http):
     assert unknown["error"]["code"] == -32601
     s, health = call(base, "/health")
     assert s == 200 and health["records"] == 2 and health["fts5"] is True
-    assert health["ready"] is True and health["schema"] == 1, "the route carries readiness and the schema version"
+    assert health["ready"] is True and health["schema"] == SCHEMA_VERSION, "the route carries readiness and the schema version"
     s, exported = rpc(base, "tools/call", {"name": "memory_export", "arguments": {}}, headers=desk)
     out = json.loads(exported["result"]["content"][0]["text"])
     assert out["records"] == 2 and (Path(out["dir"]) / "memories.jsonl").exists()

@@ -140,7 +140,7 @@ def test_no_option_default_is_needed_to_start(tmp_path):
 def test_health_reports_ready_and_the_schema_the_database_holds(tmp_path):
     app = srv.App({}, str(tmp_path))
     health = app.health()
-    assert health["ready"] is True and health["schema"] == st.SCHEMA_VERSION == 1
+    assert health["ready"] is True and health["schema"] == st.SCHEMA_VERSION == 2
     assert {
         "version",
         "status",

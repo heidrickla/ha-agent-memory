@@ -217,6 +217,28 @@ def test_the_same_question_twice_is_one_question(store):
     assert a["id"] == b["id"]
 
 
+def test_standing_questions_keep_distinct_single_digit_numbers(store):
+    first = store.add_question(NS, "Which shed contains mower number 1?", "desk")
+    assert store.find_question([NS], "Which shed contains mower number 2?") is None
+    second = store.add_question(NS, "Which shed contains mower number 2?", "desk")
+    assert first["id"] != second["id"]
+    assert store.find_question([NS], "Shed contains mower 2?")["id"] == second["id"]
+
+
+def test_a_saved_answer_keeps_its_number_when_the_database_is_upgraded(tmp_path):
+    path = str(tmp_path / "memory.db")
+    store = Store(path)
+    original = store.add_question(NS, "Which shed contains mower number 1?", "desk")
+    store.db.execute("update questions set norm=?, answer=? where id=?", ("contains mower number shed", "The west shed.", original["id"]))
+    store.db.execute("pragma user_version=1")
+    store.db.close()
+
+    upgraded = Store(path)
+    same = upgraded.add_question(NS, original["question"], "desk")
+    assert same["id"] == original["id"] and same["answer"] == "The west shed."
+    assert upgraded.find_question([NS], "Which shed contains mower number 2?") is None
+
+
 def test_a_question_of_filler_is_refused(store):
     with pytest.raises(ValueError):
         store.add_question(NS, "what is the", "desk")

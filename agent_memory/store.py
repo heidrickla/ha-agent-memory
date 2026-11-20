@@ -295,7 +295,7 @@ def normalise(text: str) -> str:
     """
     cleaned = "".join(c if (c.isalnum() or c in "-._:/") else " " for c in text.lower())
     words = [w.strip("-._:/") for w in cleaned.split()]
-    keep = sorted({w for w in words if w and w not in STOPWORDS and len(w) > 1})
+    keep = sorted({w for w in words if w not in STOPWORDS and (len(w) > 1 or w.isnumeric())})
     return " ".join(keep)
 
 
@@ -303,6 +303,12 @@ def jaccard(a: frozenset, b: frozenset) -> float:
     if not a or not b:
         return 0.0
     return len(a & b) / len(a | b)
+
+
+def question_similarity(a: frozenset[str], b: frozenset[str]) -> float:
+    if any(word.isnumeric() for word in a ^ b):
+        return 0.0
+    return jaccard(a, b)
 
 
 class Rejected(ValueError):
@@ -413,7 +419,7 @@ def _expiry(value: object) -> str | None:
 
 
 # The schema `SCHEMA` plus `_migrate` produces, kept in `pragma user_version`; each migration raises it.
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 # Columns added after a database was created, by table: what `_migrate` adds to an older database.
 ADDED_COLUMNS = {
     "memories": ("revision", "integer not null default 1"),
@@ -606,6 +612,8 @@ class Store:
             for sql in statements(SCHEMA):
                 self.db.execute(sql)
             self._migrate()
+            if found < 2:
+                self._restore_question_numbers()
             if fts:
                 self._index(FTS, "memories_fts", "porter")
             self.db.execute(f"pragma user_version={SCHEMA_VERSION}")
@@ -629,6 +637,15 @@ class Store:
 
     def _columns(self, table: str) -> set[str]:
         return {r[1] for r in self.db.execute(f"pragma table_info({table})")}
+
+    def _restore_question_numbers(self) -> None:
+        # The saved text is capped; keep every existing term and recover numbers from the text we have.
+        for table, text in (("queries", "query"), ("questions", "question")):
+            for rid, previous, original in self.db.execute(f"select id, norm, {text} from {table}"):
+                numbers = {word for word in normalise(original).split() if len(word) == 1 and word.isnumeric()}
+                if numbers:
+                    norm = " ".join(sorted(numbers.union(previous.split())))
+                    self.db.execute(f"update {table} set norm=? where id=?", (norm, rid))
 
     def _mark_anchor_evidence(self) -> None:
         """Rows `report_anchor` filed before evidence carried its anchor, known by the quote it writes."""
@@ -1104,10 +1121,10 @@ class Store:
         with self.lock:
             rows = self.db.execute(f"select id, norm from questions where namespace in ({marks}) and status='active'", scopes).fetchall()
         key = frozenset(n.split())
-        best = max(rows, key=lambda r: jaccard(frozenset(r["norm"].split()), key), default=None)
-        if best is None or jaccard(frozenset(best["norm"].split()), key) < 0.6:
+        score, best = max(((question_similarity(frozenset(r["norm"].split()), key), r["id"]) for r in rows), key=lambda item: item[0], default=(0.0, None))
+        if score < 0.6:
             return None
-        return self.get_question(best["id"])
+        return self.get_question(best)
 
     def sources_for(self, namespace: str, question: str, limit: int = 8) -> list[dict]:
         """The records a standing answer is written from: the same search a session would run."""
@@ -1164,7 +1181,7 @@ class Store:
         groups: dict[frozenset, dict] = {}
         for r in rows:
             key = frozenset(r["norm"].split())
-            match = next((k for k in groups if jaccard(k, key) >= 0.6), None)
+            match = next((k for k in groups if question_similarity(k, key) >= 0.6), None)
             g = groups.setdefault(match or key, {"terms": set(), "asked": 0, "zero": 0, "hits": 0, "days": set(), "examples": [], "namespace": r["namespace"]})
             g["terms"] |= key
             g["asked"] += 1
