@@ -10,6 +10,7 @@ import sqlite3
 import sys
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -79,6 +80,107 @@ def tool(base, name, arguments, token=None):
     status, reply = call(base, "/mcp", {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}}, token)
     assert status == 200
     return reply["result"]["isError"], json.loads(reply["result"]["content"][0]["text"])
+
+
+@pytest.fixture(params=["rest", "mcp"])
+def submit_candidate(http, request):
+    base, app = http
+
+    def submit(record, expected=200, token=TOKEN):
+        if request.param == "rest":
+            status, reply = call(base, "/api/candidate_add", record, token)
+            assert status == expected, reply
+        else:
+            status, envelope = call(base, "/mcp", {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "memory_candidate_add", "arguments": record}}, token)
+            assert status == 200 and "result" in envelope, envelope
+            result = envelope["result"]
+            assert result["isError"] == (expected != 200), result
+            reply = json.loads(result["content"][0]["text"])
+        return reply
+
+    return submit, app
+
+
+def test_candidate_is_discoverable_and_joins_review(submit_candidate):
+    submit, app = submit_candidate
+    stored = submit(rec(namespace=NS.upper(), topics=["automation"], source_session="session-123", source_line=42, agent="claimed"))["stored"]
+    rid = stored["id"]
+    assert (stored["status"], stored["namespace"], stored["agent"]) == ("candidate", NS, "claude")
+    got = app.memory.get([rid])["records"][0]
+    assert (got["source_session"], got["source_line"], got["topics"]) == ("session-123", 42, ["automation"])
+    assert app.memory.timeline(NS, status="candidate")["items"][0]["id"] == rid
+    assert app.memory.bootstrap(NS)["items"] == []
+    assert app.health()["candidates"] == 1
+    page = app.panel_html("", {"view": ["browse"], "status": ["candidate"], "id": [rid]})
+    assert rid in page and "Source line" in page
+    app.store.db.execute("update memories set created_at='2000-01-01' where id=?", (rid,))
+    assert app.reviewer.run()["expired"] == 1
+    assert app.health()["candidates"] == 0
+    assert app.health()["candidate_review"]["review_at"] == "03:00"
+
+
+def test_candidate_is_listed_in_mcp(http):
+    base, _ = http
+    status, reply = call(base, "/mcp", {"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+    assert status == 200
+    schema = next((tool["inputSchema"] for tool in reply["result"]["tools"] if tool["name"] == "memory_candidate_add"), None)
+    assert schema is not None and schema["additionalProperties"] is False
+    assert "source_line" in schema["properties"]
+
+
+@pytest.mark.parametrize(
+    ("fields", "reason"),
+    [
+        ({"status": "active"}, "unsupported fields"),
+        ({"supersedes": "existing-id"}, "unsupported fields"),
+        ({"enrichment": "extract-v1"}, "unsupported fields"),
+        ({"content": SECRET}, "github_token in content"),
+        ({"source_session": "do-not-store"}, "do_not_store_marker in source_session"),
+        ({"namespace": "unknown/repository"}, "namespace"),
+        ({"source_line": True}, "source_line"),
+    ],
+)
+def test_candidate_refusals(submit_candidate, fields, reason):
+    submit, app = submit_candidate
+    refusal = submit(rec(**fields), expected=400)
+    assert reason in refusal["error"] and SECRET not in refusal["error"]
+    assert count(app.store) == 0
+
+
+@pytest.mark.parametrize("status", ["active", "candidate"])
+def test_candidate_exact_duplicates_return_the_existing_id(submit_candidate, status):
+    submit, app = submit_candidate
+    existing = app.store.store(rec(status=status), "test")
+    refusal = submit(rec(namespace=OTHER, title="Different title", content=f" {existing['content']} "), expected=409)
+    assert refusal["code"] == "duplicate" and refusal["matching_id"] == existing["id"]
+    assert count(app.store) == 1
+
+
+@pytest.mark.parametrize("status", ["active", "candidate"])
+def test_candidate_ignores_expired_matches(submit_candidate, status):
+    submit, app = submit_candidate
+    expired = app.store.store(rec(status=status, expires_at="2000-01-01"), "test")
+    assert app.store.search("restarts", [NS], statuses=(status,)) == []
+    added = submit(rec())["stored"]
+    assert added["id"] != expired["id"] and added["status"] == "candidate"
+    hits = app.store.search("restarts", [NS], statuses=("active", "candidate"))
+    assert [hit["id"] for hit in hits] == [added["id"]]
+
+
+def test_candidate_requires_write_scope(submit_candidate):
+    submit, app = submit_candidate
+    assert "lacks the 'write' scope" in submit(rec(), expected=403, token=None)["error"]
+    assert count(app.store) == 0
+
+
+def test_candidate_concurrent_submissions_share_one_record(http):
+    base, app = http
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        replies = list(pool.map(lambda _: call(base, "/api/candidate_add", rec(), TOKEN), range(6)))
+    assert sorted(status for status, _ in replies) == [200, 409, 409, 409, 409, 409]
+    rid = next(reply["stored"]["id"] for status, reply in replies if status == 200)
+    assert {reply["matching_id"] for status, reply in replies if status == 409} == {rid}
+    assert count(app.store) == 1
 
 
 # ------------------------------------------------------------------ 1. status and identity

@@ -21,7 +21,7 @@ A record one agent writes becomes context in another agent's sessions, so the se
 | Each agent authenticates with its own bearer token | a client per agent; a client listed by name alone gets a token the add-on generates, logs once and keeps only as a sha256 |
 | The writer's identity is set by the server from the token | the server overwrites `agent` with the client's name |
 | An address client reads only | a client known by source address gets `read` whatever its scopes list |
-| Status is set by the server | direct writes become `active`; extraction and import write `candidate`; the status is validated against an enum |
+| Status is set by the server | direct writes become `active`. `memory_candidate_add`, extraction and import write `candidate`. |
 | Session summaries are reviewed like extractions | kept only as `candidate` when `summary_candidates` is on, and out of bootstrap and search until promoted |
 | Every persisted string is screened | every stored field (title, content, topics, scopes, anchors, repository, session, notes); a URL anchor with credentials is refused; a `do-not-store` note is refused, not redacted |
 | Browsers are refused | a request with an `Origin` header gets 403; a POST must be `application/json` |
@@ -39,7 +39,7 @@ Token handling: a generated token is shown once in the add-on log; the agent kee
 
 | Step | Behaviour |
 |---|---|
-| 1. Write | `memory_store` / `memory_update` over MCP, authenticated per agent |
+| 1. Write | `memory_store`, `memory_update` and `memory_candidate_add` over MCP or REST, authenticated per agent |
 | 2. Screen | every persisted field, as under Trust |
 | 3. Evidence | a second agent agreeing or disagreeing files `memory_corroborate` on the record instead of storing it again |
 | 4. Supersede | allowed only for an active target in the same namespace, when the replacement is itself active, never to itself, and never in a cycle; checked in the same transaction |
@@ -47,7 +47,7 @@ Token handling: a generated token is shown once in the add-on log; the agent kee
 | 6. Concurrency | an integer `revision` on every record, incremented by every mutation (content, anchors, evidence, status). `memory_update` takes the revision it read, applies `UPDATE ... WHERE id=? AND revision=?` with the anchor and lifecycle changes in one transaction, and a mismatch returns the current record and revision. `updated_at` stays for display |
 | 7. Offline | no general outbox. Direct edits fail visibly when the service is away. Only `session_close` events are spooled by the client, each with an operation id; only that client replays it. The service keeps an idempotency receipt per id, bound to the client and every input, returns the original result on replay, and keeps a tombstone past the retention so an id never runs twice |
 
-Session close queues an extraction job; the worker stores candidates; the nightly review forgets duplicates and session state; an agent promotes or forgets the rest at session start.
+Session close queues an extraction job and the worker stores candidates. Clients can submit their own candidates through `memory_candidate_add`, which checks for an exact content match against active records and pending candidates in the insertion transaction. The nightly review expires extracted and submitted candidates and can forget duplicates and session state. An agent promotes or forgets the rest at session start.
 
 ## Failure modes
 

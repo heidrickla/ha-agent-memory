@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.23.0
+
+- `memory_candidate_add` and `POST /api/candidate_add` let clients with the `write` scope propose a screened candidate with session and line provenance. Exact content already held by an active record or pending candidate is refused with its record ID. Submissions appear in candidate counts and enter nightly review and expiry.
+- Schema 4 adds the optional source line to stored records and to the record detail view.
+
 ## 0.22.0
 
 - The database carries a schema number in `pragma user_version` (`SCHEMA_VERSION`, 1 for the schema of 0.21.0); each later migration raises it.

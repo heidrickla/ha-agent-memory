@@ -466,6 +466,7 @@ def browser_view(d: dict[str, Any], browser: dict) -> str:
             ("Revision", selected["revision"]),
             ("Writer", selected.get("agent") or "—"),
             ("Source session", selected.get("source_session") or "—"),
+            ("Source line", selected.get("source_line") or "—"),
             ("Repository", selected.get("repository") or "—"),
             ("Commit", selected.get("commit") or "—"),
             ("Evidence", f"{selected.get('proof_count', 0)} for / {selected.get('refutation_count', 0)} against"),

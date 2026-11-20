@@ -40,7 +40,7 @@ def make_old_database(directory: Path) -> Path:
     evidence row `report_anchor` filed before evidence carried its anchor."""
     store = st.Store(str(directory / "memory.sqlite"))
     store.db.execute("insert into evidence(id, record_id, at, quote, anchor) values (?,?,?,?,?)", EVIDENCE_ROW)
-    for table, (column, _) in st.ADDED_COLUMNS.items():
+    for table, column in st.ADDED_COLUMNS:
         store.db.execute(f"alter table {table} drop column {column}")
     store.db.execute("drop table usage")
     store.db.execute("delete from audit where action='usage-start'")
@@ -370,7 +370,7 @@ def test_the_reference_is_what_the_code_builds():
     assert ref.columns["memories"]["created_at"].notnull == 1 and ref.columns["memories"]["confidence"].default == "0.8" and ref.columns["memories"]["id"].pk == 1
     assert ref.indexes["questions_key"].unique == 1 and [k[0] for k in ref.indexes["questions_key"].keys] == ["namespace", "norm"]
     assert ref.objects["trigger", "memories_ai"] and ref.objects["table", "memories_fts"].startswith("create virtual table") and ref.objects["table", "memories"] is None
-    for table, (column, _) in st.ADDED_COLUMNS.items():
+    for table, column in st.ADDED_COLUMNS:
         assert column in ref.columns[table], "a column a migration adds is in the reference without being listed for readiness"
 
 
@@ -481,7 +481,7 @@ def test_a_column_added_to_the_code_later_is_required_without_editing_readiness(
     path = tmp_path / "memory.sqlite"
     built = st.Store(str(path))
     try:
-        monkeypatch.setitem(st.ADDED_COLUMNS, "queries", ("added_later", "text"))
+        monkeypatch.setitem(st.ADDED_COLUMNS, ("queries", "added_later"), "text")
         st.reference.cache_clear()
         answer = built.readiness()
         assert answer["ready"] is False and "queries.added_later" in answer["reason"]

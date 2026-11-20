@@ -32,6 +32,7 @@ else:
     from namespaces import NAMESPACE_RE, is_legacy_markdown_name
 
 EXTRACTION_TAG_PREFIX = "extract"
+CLIENT_CANDIDATE_TAG = "client-candidate"
 EXPORT_JSONL = "memories.jsonl"
 EXPORT_NAME_RE = re.compile(r"namespace-[0-9a-f]{64}\.md")
 
@@ -83,7 +84,7 @@ create table if not exists memories (
   title text not null, content text not null, confidence real not null default 0.8,
   status text not null default 'active', sensitivity text not null default 'internal',
   supersedes text, expires_at text, deleted_at text, enrichment text not null default '',
-  revision integer not null default 1
+  revision integer not null default 1, source_line integer
 );
 create table if not exists receipts (
   op_id text primary key, at text not null, client text not null, operation text not null,
@@ -327,6 +328,12 @@ class Refused(Rejected):
         self.field, self.reason = field, reason
 
 
+class Duplicate(Rejected):
+    def __init__(self, matching_id: str):
+        super().__init__("the content matches an active record or pending candidate")
+        self.matching_id = matching_id
+
+
 class Conflict(Exception):
     """`update` at a revision that is no longer current; carries the record as it stands."""
 
@@ -422,14 +429,15 @@ def _expiry(value: object) -> str | None:
 
 
 # The schema `SCHEMA` plus `_migrate` produces, kept in `pragma user_version`; each migration raises it.
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 LEGACY_QUESTION_TEXT_LIMIT = 300
 # Columns added after a database was created, by table: what `_migrate` adds to an older database.
 ADDED_COLUMNS = {
-    "memories": ("revision", "integer not null default 1"),
-    "anchors": ("unavailable_since", "text"),
-    "receipts": ("expired_at", "text"),
-    "evidence": ("anchor", "text"),
+    ("memories", "revision"): "integer not null default 1",
+    ("anchors", "unavailable_since"): "text",
+    ("receipts", "expired_at"): "text",
+    ("evidence", "anchor"): "text",
+    ("memories", "source_line"): "integer",
 }
 # Seconds a second opener waits for the first to finish building the schema.
 OPEN_WAIT_S = 30
@@ -631,7 +639,7 @@ class Store:
 
     def _migrate(self) -> None:
         """Columns added after a database was created. Existing records start at revision 1."""
-        for table, (column, decl) in ADDED_COLUMNS.items():
+        for (table, column), decl in ADDED_COLUMNS.items():
             if column not in self._columns(table):
                 self.db.execute(f"alter table {table} add column {column} {decl}")
                 if table == "evidence":
@@ -714,6 +722,8 @@ class Store:
         d["project_scopes"] = json.loads(d.pop("project_scopes") or "[]")
         d["topics"] = json.loads(d.pop("topics") or "[]")
         d["commit"] = d.pop("commit_sha")
+        if d["source_line"] is None:
+            del d["source_line"]
         d.update(self.weight(d["id"], d["confidence"]))
         return d
 
@@ -788,7 +798,7 @@ class Store:
         self.db.execute("insert into audit(at, client, action, namespace, record_id, detail) values (?,?,?,?,?,?)", (now_iso(), *values))
 
     # ------------------------------------------------------------- writes
-    def store(self, rec: dict, client: str) -> dict:
+    def store(self, rec: dict, client: str, *, reject_duplicate: bool = False) -> dict:
         """The internal create. `status` must be active or candidate; the service boundary
         (`mcp.Memory.store_record`) always passes active, and extraction and import go through
         `store_candidate`. Everything is validated and screened before the transaction, so a refused
@@ -802,6 +812,9 @@ class Store:
         title, content = str(rec.get("title") or "").strip(), str(rec.get("content") or "").strip()
         if not title or not content:
             raise Rejected("title and content are required")
+        line = rec.get("source_line")
+        if line is not None and (type(line) is not int or not 1 <= line <= 2**63 - 1):
+            raise Rejected("source_line must be a positive integer within the SQLite integer range")
         fields = {
             "namespace": rec["namespace"],
             "project_scopes": _strings("project_scopes", rec.get("project_scopes")),
@@ -844,12 +857,20 @@ class Store:
             fields["expires_at"],
             None,
             fields["enrichment"],
+            line,
         )
+        insert = "insert into memories(id, created_at, updated_at, namespace, project_scopes, topics, type, agent, source_session, repository, commit_sha, title, content, confidence, status, sensitivity, supersedes, expires_at, deleted_at, enrichment, source_line, revision) select ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1"
         with self.transaction():
-            self.db.execute(
-                "insert into memories(id, created_at, updated_at, namespace, project_scopes, topics, type, agent, source_session, repository, commit_sha, title, content, confidence, status, sensitivity, supersedes, expires_at, deleted_at, enrichment, revision) values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1)",
-                row,
-            )
+            if reject_duplicate:
+                statuses = ("active", "candidate")
+                match = f"select id from memories where content=? and {self._live(statuses)}"
+                params = (content, *statuses)
+                # A single write statement takes the SQLite writer lock before checking for a match.
+                if not self.db.execute(f"{insert} where not exists ({match})", (*row, *params)).rowcount:
+                    existing = self.db.execute(f"{match} order by status, created_at, id limit 1", params).fetchone()
+                    raise Duplicate(existing["id"])
+            else:
+                self.db.execute(insert, row)
             if fields["supersedes"]:
                 self._supersede(rid, fields["supersedes"], str(fields["namespace"]), status, ts)
             self._set_anchors(rid, fields["anchors"])
@@ -857,11 +878,14 @@ class Store:
         self.changed.set()
         return self.get(rid)
 
-    def store_candidate(self, rec: dict, client: str) -> dict:
-        """The internal operation extraction and import write through: always a candidate, never superseding."""
+    def store_candidate(self, rec: dict, client: str, *, submitted: bool = False) -> dict:
+        """Always a candidate. Client submissions are exact-deduped and eligible for expiry."""
         if rec.get("supersedes"):
             raise Rejected("a candidate cannot supersede a record")
-        return self.store({**rec, "status": "candidate"}, client)
+        candidate = {**rec, "status": "candidate"}
+        if submitted:
+            candidate["enrichment"] = CLIENT_CANDIDATE_TAG
+        return self.store(candidate, client, reject_duplicate=submitted)
 
     def _supersede(self, new_id: str, target_id: str, namespace: str, new_status: str, ts: str) -> None:
         """Retire `target_id` in favour of `new_id`, inside the caller's transaction. Refused unless the
@@ -1040,13 +1064,13 @@ class Store:
                 self.audit(client, "forget", record_id=rid, detail=detail)
         return bool(cur.rowcount)
 
-    def pending_candidates(self, limit: int = 500, *, extracted_before: str | None = None) -> list[dict]:
-        """Live candidates in every namespace, oldest first, optionally eligible for extraction expiry."""
+    def pending_candidates(self, limit: int = 500, *, expire_before: str | None = None) -> list[dict]:
+        """Live candidates in every namespace, oldest first, optionally eligible for expiry."""
         where = self._live(("candidate",))
         params = ["candidate"]
-        if extracted_before is not None:
-            where += " and created_at < ? and instr(enrichment, ?) = 1"
-            params.extend((extracted_before, EXTRACTION_TAG_PREFIX))
+        if expire_before is not None:
+            where += " and created_at < ? and (instr(enrichment, ?) = 1 or enrichment = ?)"
+            params.extend((expire_before, EXTRACTION_TAG_PREFIX, CLIENT_CANDIDATE_TAG))
         with self.lock:
             rows = self.db.execute(f"select * from memories where {where} order by created_at, id limit ?", (*params, limit))
             return [self._row(r) for r in rows]
