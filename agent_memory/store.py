@@ -8,16 +8,20 @@ from __future__ import annotations
 
 import contextlib
 import datetime as dt
+import errno
 import functools
 import hashlib
 import itertools
 import json
-import re
 import os
+import re
 import sqlite3
+import stat
 import threading
+import unicodedata
 import uuid
 from collections.abc import Callable
+from pathlib import Path
 from typing import NamedTuple
 
 # The add-on and the tests import modules top-level; the offline eval imports `agent_memory.store`.
@@ -288,29 +292,23 @@ STOPWORDS = frozenset(
 
 
 def normalise(text: str) -> str:
-    """A question reduced to its distinguishing terms, sorted, so phrasing does not split a group.
+    """Fold case and spacing and strip punctuation around words, preserving each word in order."""
+    words = []
+    for word in text.casefold().split():
+        punctuation = {char for char in word if unicodedata.category(char).startswith("P")}
+        if not punctuation.issuperset(word):
+            words.append(word.strip("".join(punctuation - {"-", "_"})))
+    return " ".join(words)
 
-    This narrows the gap between two phrasings; it does not close it. "Which host runs the HA VM?"
-    gives "ha host runs vm" and "HA VM host?" gives "ha host vm", and the 0.6 overlap threshold in
-    `question_candidates` is what makes them one question. Numbers and hyphenated names survive,
-    because `prod-5` and `192.0.2.10` are exactly what the questions are about.
-    """
-    cleaned = "".join(c if (c.isalnum() or c in "-._:/") else " " for c in text.lower())
-    words = [w.strip("-._:/") for w in cleaned.split()]
-    keep = sorted({w for w in words if w not in STOPWORDS and (len(w) > 1 or w.isnumeric())})
-    return " ".join(keep)
+
+def demand_terms(words: list[str]) -> frozenset[str]:
+    return frozenset(word for word in words if word not in STOPWORDS and any(char.isalnum() for char in word))
 
 
 def jaccard(a: frozenset, b: frozenset) -> float:
     if not a or not b:
         return 0.0
     return len(a & b) / len(a | b)
-
-
-def question_similarity(a: frozenset[str], b: frozenset[str]) -> float:
-    if any(word.isnumeric() for word in a ^ b):
-        return 0.0
-    return jaccard(a, b)
 
 
 class Rejected(ValueError):
@@ -421,7 +419,8 @@ def _expiry(value: object) -> str | None:
 
 
 # The schema `SCHEMA` plus `_migrate` produces, kept in `pragma user_version`; each migration raises it.
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
+LEGACY_QUESTION_TEXT_LIMIT = 300
 # Columns added after a database was created, by table: what `_migrate` adds to an older database.
 ADDED_COLUMNS = {
     "memories": ("revision", "integer not null default 1"),
@@ -614,8 +613,8 @@ class Store:
             for sql in statements(SCHEMA):
                 self.db.execute(sql)
             self._migrate()
-            if found < 2:
-                self._restore_question_numbers()
+            if found < 3:
+                self._rekey_questions()
             if fts:
                 self._index(FTS, "memories_fts", "porter")
             self.db.execute(f"pragma user_version={SCHEMA_VERSION}")
@@ -640,14 +639,14 @@ class Store:
     def _columns(self, table: str) -> set[str]:
         return {r[1] for r in self.db.execute(f"pragma table_info({table})")}
 
-    def _restore_question_numbers(self) -> None:
-        # The saved text is capped; keep every existing term and recover numbers from the text we have.
-        for table, text in (("queries", "query"), ("questions", "question")):
-            for rid, previous, original in self.db.execute(f"select id, norm, {text} from {table}"):
-                numbers = {word for word in normalise(original).split() if len(word) == 1 and word.isnumeric()}
-                if numbers:
-                    norm = " ".join(sorted(numbers.union(previous.split())))
-                    self.db.execute(f"update {table} set norm=? where id=?", (norm, rid))
+    def _rekey_questions(self) -> None:
+        # Keep capped legacy text and any duplicate answers under their original keys with a reserved prefix.
+        # A normalised key cannot start with a space, so an incomplete question cannot match by mistake.
+        for table, column in (("questions", "question"), ("queries", "query")):
+            self.db.execute(f"update {table} set norm=' ' || id || ' ' || norm")
+            rows = self.db.execute(f"select id, {column} from {table} where length({column}) < ? order by rowid", (LEGACY_QUESTION_TEXT_LIMIT,)).fetchall()
+            for rid, original in rows:
+                self.db.execute(f"update or ignore {table} set norm=? where id=?", (normalise(original), rid))
 
     def _mark_anchor_evidence(self) -> None:
         """Rows `report_anchor` filed before evidence carried its anchor, known by the quote it writes."""
@@ -1079,7 +1078,7 @@ class Store:
                 return
             query = "[redacted]" if screen(query) else query
             n = normalise(query)
-            if not n:
+            if not demand_terms(n.split()):
                 return
             self.db.execute(
                 "insert into queries(id, at, namespace, client, kind, query, norm, hits, top_rank) values (?,?,?,?,?,?,?,?,?)",
@@ -1092,7 +1091,7 @@ class Store:
         """Declare a standing question. Asking the same thing twice returns the existing one. The question
         and its namespace are screened like a record's fields."""
         n = normalise(question)
-        if not n:
+        if not demand_terms(n.split()):
             raise ValueError("a question of nothing but filler is not a question")
         self.refuse(client, namespace, "", {"namespace": namespace, "question": question})
         ts = now_iso()
@@ -1105,7 +1104,7 @@ class Store:
             qid = str(uuid.uuid4())
             self.db.execute(
                 "insert into questions(id, created_at, updated_at, namespace, question, norm, asked) values (?,?,?,?,?,?,?)",
-                (qid, ts, ts, namespace, question.strip()[:300], n, int(asked)),
+                (qid, ts, ts, namespace, question.strip(), n, int(asked)),
             )
             self.audit(client, "question", namespace, qid, question.strip()[:200])
         return self.get_question(qid)
@@ -1126,12 +1125,10 @@ class Store:
             return None
         marks = ",".join("?" for _ in scopes)
         with self.lock:
-            rows = self.db.execute(f"select id, norm from questions where namespace in ({marks}) and status='active'", scopes).fetchall()
-        key = frozenset(n.split())
-        score, best = max(((question_similarity(frozenset(r["norm"].split()), key), r["id"]) for r in rows), key=lambda item: item[0], default=(0.0, None))
-        if score < 0.6:
-            return None
-        return self.get_question(best)
+            rows = self.db.execute(f"select namespace, id from questions where namespace in ({marks}) and norm=? and status='active'", (*scopes, n)).fetchall()
+            by_namespace = {row["namespace"]: row["id"] for row in rows}
+            match = next((by_namespace[namespace] for namespace in scopes if namespace in by_namespace), None)
+            return self.get_question(match) if match is not None else None
 
     def sources_for(self, namespace: str, question: str, limit: int = 8) -> list[dict]:
         """The records a standing answer is written from: the same search a session would run."""
@@ -1162,17 +1159,15 @@ class Store:
     def stale_questions(self, limit: int = 20) -> list[dict]:
         """Questions never answered, or whose sources have moved since they were."""
         with self.lock:
-            rows = self.db.execute("select id from questions where status='active' order by answered_at is not null, updated_at, id").fetchall()
+            rows = self.db.execute("select id from questions where status='active' and substr(norm, 1, 1)<>' ' order by answered_at is not null, updated_at, id").fetchall()
         stale = (q for r in rows if (q := self.get_question(r["id"])) and q["stale"])
         return list(itertools.islice(stale, limit))
 
     def question_candidates(self, scopes: list[str], min_asked: int = 2, limit: int = 20) -> list[dict]:
         """Recurring questions the store answers badly, worst first, with the queries as evidence.
 
-        Grouping is on the normalised token set, so word order and filler do not split a question;
-        groups sharing most of their terms are then merged, because "which host runs the HA VM" and
-        "HA VM host" are one question asked twice, and counting them separately is how a real
-        demand signal gets buried under near-duplicates.
+        Queries with the same ordered numeric terms can group by vocabulary overlap. Keep a
+        representative phrasing so the candidate can be used to declare a standing question.
 
         `need` rises with how often it is asked and how poorly it came back. A question already
         answered well scores near zero however popular it is -- a standing answer would add nothing.
@@ -1182,15 +1177,19 @@ class Store:
         marks = ",".join("?" for _ in scopes)
         with self.lock:
             rows = self.db.execute(
-                f"select norm, query, namespace, hits, at from queries where namespace in ({marks}) order by at desc limit 5000",
+                f"select norm, query, namespace, hits, at from queries where namespace in ({marks}) and substr(norm, 1, 1)<>' ' order by at desc, rowid desc limit 5000",
                 scopes,
             ).fetchall()
-        groups: dict[frozenset, dict] = {}
+        groups_by_number: dict[tuple[str, ...], dict[frozenset[str], dict]] = {}
         for r in rows:
-            key = frozenset(r["norm"].split())
-            match = next((k for k in groups if question_similarity(k, key) >= 0.6), None)
-            g = groups.setdefault(match or key, {"terms": set(), "asked": 0, "zero": 0, "hits": 0, "days": set(), "examples": [], "namespace": r["namespace"]})
-            g["terms"] |= key
+            words = r["norm"].split()
+            key = demand_terms(words)
+            if not key:
+                continue
+            numbers = tuple(word for word in words if any(char.isnumeric() for char in word))
+            groups = groups_by_number.setdefault(numbers, {})
+            match = next((k for k in groups if jaccard(k, key) >= 0.6), key)
+            g = groups.setdefault(match, {"question": r["norm"], "asked": 0, "zero": 0, "hits": 0, "days": set(), "examples": [], "namespace": r["namespace"]})
             g["asked"] += 1
             g["zero"] += 1 if r["hits"] == 0 else 0
             g["hits"] += r["hits"]
@@ -1198,7 +1197,7 @@ class Store:
             if r["query"] not in g["examples"] and len(g["examples"]) < 4:
                 g["examples"].append(r["query"])
         out = []
-        for g in groups.values():
+        for g in itertools.chain.from_iterable(groups.values() for groups in groups_by_number.values()):
             if g["asked"] < min_asked:
                 continue
             mean_hits = g["hits"] / g["asked"]
@@ -1206,7 +1205,7 @@ class Store:
             poverty = g["zero"] / g["asked"] if g["zero"] else max(0.0, 1.0 - mean_hits / 3.0)
             out.append(
                 {
-                    "question": " ".join(sorted(g["terms"])),
+                    "question": g["question"],
                     "namespace": g["namespace"],
                     "asked": g["asked"],
                     "distinct_days": len(g["days"]),
@@ -1600,7 +1599,27 @@ class Store:
                 fh.write(f"# {ns}\n\n")
                 for d in items:
                     fh.write(f"## {d['title']}\n\n{d['type']} · {d['status']} · confidence {d['confidence']:.2f} · {d['updated_at']} · {d['id']}\n\n{d['content']}\n\n")
+        for ns in by_ns:
+            self._remove_legacy_markdown(Path(out_dir), ns)
         return {"records": len(rows), "namespaces": len(by_ns), "dir": out_dir}
+
+    @staticmethod
+    def _remove_legacy_markdown(out_dir: Path, namespace: str) -> None:
+        path = out_dir / (namespace.replace("/", "__") + ".md")
+        heading = f"# {namespace}".encode()
+        try:
+            if not stat.S_ISREG(path.lstat().st_mode):
+                return
+            # The legacy filename could be shared with a different namespace. Check its heading.
+            with path.open("rb") as fh:
+                if fh.readline(len(heading) + 2).rstrip(b"\r\n") != heading:
+                    return
+            path.unlink()
+        except FileNotFoundError:
+            pass
+        except OSError as err:
+            if err.errno != errno.ENAMETOOLONG:
+                raise
 
 
 def fts_query(text: str) -> str:

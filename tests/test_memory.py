@@ -69,6 +69,42 @@ def test_export_keeps_markdown_for_both_namespaces(store, tmp_path):
         assert row["id"] in doc and row["content"] in doc
 
 
+def test_export_replaces_only_legacy_markdown_for_exported_namespaces(store, tmp_path):
+    namespaces = ("gitea/octo/tools", "gitea/octo/labs")
+    out = tmp_path / "exports"
+    out.mkdir()
+    for namespace in namespaces:
+        row = store.store(rec(namespace=namespace, content=f"Notes for {namespace}."), "desk")
+        (out / (namespace.replace("/", "__") + ".md")).write_text(f"# {namespace}\n\n## {row['title']}\n", encoding="utf-8")
+    unrelated = {"README.md": "# Guide\n", "gitea__octo__other.md": "# gitea/octo/other\n", "notes.txt": "Keep these notes.\n"}
+    for name, content in unrelated.items():
+        (out / name).write_text(content, encoding="utf-8")
+
+    assert store.export(str(out))["namespaces"] == 2
+    current = {f"namespace-{hashlib.sha256(namespace.encode()).hexdigest()}.md": namespace for namespace in namespaces}
+    assert {p.name for p in out.iterdir()} == {*current, *unrelated, "memories.jsonl"}
+    for name, namespace in current.items():
+        assert (out / name).read_text(encoding="utf-8").startswith(f"# {namespace}\n\n")
+    for name, content in unrelated.items():
+        assert (out / name).read_text(encoding="utf-8") == content
+
+
+def test_export_keeps_a_legacy_filename_collision_for_another_namespace(store, tmp_path):
+    store.store(rec(namespace="gitea/octo__labs/tools"), "desk")
+    store.store(rec(namespace="gitea/octo/labs"), "desk")
+    collision = tmp_path / "gitea__octo__labs__tools.md"
+    content = b"# gitea/octo/labs__tools\n\n## Notes for another namespace\n"
+    collision.write_bytes(content)
+    target = tmp_path / "target.md"
+    target.write_bytes(b"# gitea/octo/labs\n")
+    link = tmp_path / "gitea__octo__labs.md"
+    link.symlink_to(target)
+
+    assert store.export(str(tmp_path))["namespaces"] == 2
+    assert collision.read_bytes() == content
+    assert link.is_symlink() and target.read_bytes() == b"# gitea/octo/labs\n"
+
+
 def test_namespace_normalisation_accepts_ours_and_refuses_others():
     args = ("heidrickla", "example", ("forge.example", "192.0.2.20"))
     assert ns.normalize_remote("git@github.com:heidrickla/homelab.git", *args) == "github/heidrickla/homelab"
