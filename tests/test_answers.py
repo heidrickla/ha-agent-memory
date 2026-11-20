@@ -8,6 +8,7 @@ reads current and is not is worse than no answer at all.
 from __future__ import annotations
 
 import re
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -15,6 +16,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "agent_memory"))
 import mcp as mcp_mod
+import store as store_mod
 from enrich import ANSWER_CHARS, ANSWER_INSTRUCTIONS, ANSWER_SENTENCES, NOTHING_KNOWN, Worker
 from store import Store
 
@@ -86,7 +88,7 @@ def test_reading_an_answer_calls_no_model_and_runs_no_search(store):
     calls = []
     real_search = store.search
     store.search = lambda *a, **k: calls.append(a) or real_search(*a, **k)
-    out = mem.answer(NS, "what host is the HA VM on?")
+    out = mem.answer(NS, "Which host carries the HA VM?")
     store.search = real_search
     assert out["answered"] is True and "Prod-5" in out["answer"]
     # basis_for runs one search to judge freshness; retrieval to BUILD the answer must not happen
@@ -222,7 +224,91 @@ def test_standing_questions_keep_distinct_single_digit_numbers(store):
     assert store.find_question([NS], "Which shed contains mower number 2?") is None
     second = store.add_question(NS, "Which shed contains mower number 2?", "desk")
     assert first["id"] != second["id"]
-    assert store.find_question([NS], "Shed contains mower 2?")["id"] == second["id"]
+    assert store.find_question([NS], "WHICH SHED CONTAINS MOWER NUMBER 2!")["id"] == second["id"]
+
+
+@pytest.mark.parametrize(("first", "second"), [("prod-5", "prod-6"), ("v2", "v3"), ("3 hosts", "4 hosts")])
+def test_standing_question_identity_uses_the_whole_text(store, first, second):
+    question = f"Is the backup running with {first} today?"
+    other = f"Is the backup running with {second} today?"
+    saved = store.add_question(NS, question, "desk")
+    assert store.find_question([NS], other) is None
+    assert store.add_question(NS, other, "desk")["id"] != saved["id"]
+    assert store.find_question([NS], f"Is the backup not running with {first} today?") is None
+    variant = f"  IS  the backup running with {first.upper()}   today!  "
+    assert store.add_question(NS, variant, "desk")["id"] == saved["id"]
+    assert store.find_question([NS], variant)["id"] == saved["id"]
+
+
+def test_schema_two_rekeys_questions_and_queries_without_changing_saved_answers(tmp_path, monkeypatch):
+    path = str(tmp_path / "schema-two.db")
+    store = Store(path)
+    question = "Is the backup on prod-5 running today?"
+    norm = " ".join(question.lower().rstrip("?").split())
+    saved = store.add_question(NS, question, "desk")
+    answered = store.set_answer(saved["id"], "The backup is running.", "test", [], saved["basis"])
+    store.note_query(NS, "desk", "search", question, 0, 0)
+    for table in ("questions", "queries"):
+        store.db.execute(f"update {table} set norm='backup prod-5 running today'")
+    store.db.execute("pragma user_version=2")
+    store.db.close()
+
+    normalise = store_mod.normalise
+    calls = 0
+
+    def interrupt_rekey(text):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise RuntimeError("interrupted during rekey")
+        return normalise(text)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store_mod, "normalise", interrupt_rekey)
+        with pytest.raises(RuntimeError, match="interrupted during rekey"):
+            Store(path)
+    with sqlite3.connect(path) as conn:
+        assert conn.execute("pragma user_version").fetchone()[0] == 2
+        for table in ("questions", "queries"):
+            assert conn.execute(f"select norm from {table}").fetchone()[0] == "backup prod-5 running today"
+
+    upgraded = Store(path)
+    assert upgraded.find_question([NS], "IS THE BACKUP ON PROD-5 RUNNING TODAY!")["id"] == saved["id"]
+    assert upgraded.find_question([NS], "Is the backup on prod-6 running today?") is None
+    assert upgraded.get_question(saved["id"]) == {**answered, "norm": norm}
+    assert upgraded.db.execute("select norm from queries").fetchone()[0] == norm
+    upgraded.db.close()
+
+    reopened = Store(path)
+    assert reopened.get_question(saved["id"]) == {**answered, "norm": norm}
+    assert reopened.db.execute("select norm from queries").fetchone()[0] == norm
+
+
+def test_migration_preserves_answers_for_questions_with_an_incomplete_legacy_text(tmp_path):
+    path = str(tmp_path / "capped.db")
+    store = Store(path)
+    prefix = "Does the backup verify " + "x" * 277
+    assert len(prefix) == 300
+    saved = []
+    for number in (5, 6):
+        row = store.add_question(NS, f"{prefix} prod-{number}?", "desk")
+        store.set_answer(row["id"], f"Answer for prod-{number}.", "test", [], row["basis"])
+        saved.append(row["id"])
+    store.db.execute("update questions set question=?", (prefix,))
+    store.db.execute("pragma user_version=2")
+    store.db.close()
+
+    upgraded = Store(path)
+    assert [upgraded.get_question(qid)["answer"] for qid in saved] == ["Answer for prod-5.", "Answer for prod-6."]
+    assert upgraded.find_question([NS], prefix) is None
+    assert upgraded.find_question([NS], f"{prefix} prod-5?") is None
+    assert upgraded.stale_questions() == []
+
+    fresh = upgraded.add_question(NS, f"{prefix} prod-5?", "desk")
+    assert fresh["id"] not in saved
+    assert fresh["question"].endswith("prod-5?")
+    assert upgraded.find_question([NS], f"{prefix} prod-5?")["id"] == fresh["id"]
+    assert upgraded.find_question([NS], f"{prefix} prod-6?") is None
 
 
 def test_a_saved_answer_keeps_its_number_when_the_database_is_upgraded(tmp_path):
@@ -245,8 +331,6 @@ def test_a_question_of_filler_is_refused(store):
 
 
 def test_an_unknown_question_is_not_answered_with_the_nearest_one(store):
-    """The control on fuzzy matching: close enough to merge phrasings, not close enough to answer a
-    different question from the wrong record."""
     record(store, "The HA VM lives on ESXi-Prod-5", "Prod-5 carries the HA VM.")
     store.add_question(NS, QUESTION, "desk")
     drain(store, FakeOllama())

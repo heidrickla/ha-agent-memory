@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "agent_memory"))
-from store import Store, jaccard, normalise
+from store import Store, demand_terms, jaccard, normalise
 
 NS = "gitea/example/ha-management"
 
@@ -27,23 +27,19 @@ def ask(store, query, hits=0, rank=0.0, kind="search"):
     store.note_query(NS, "desk", kind, query, hits, rank)
 
 
-def test_normalise_strips_filler_and_keeps_the_names(store):
-    """Normalisation drops filler and orders what is left; it does NOT make two phrasings equal.
-    Closing the rest of the gap is the clustering threshold's job, checked below."""
-    assert normalise("Which host runs the HA VM?") == "ha host runs vm"
-    assert normalise("HA VM host?") == "ha host vm"
-    # the identifiers ARE the question; losing them would merge unrelated ones
-    assert "prod-5" in normalise("is Prod-5 up")
-    assert "192.0.2.10" in normalise("what is at 192.0.2.10")
-    assert normalise("the is are of") == "", "a query of nothing but filler is not a question"
+def test_normalise_keeps_words_and_digits_in_order():
+    assert normalise("  Which HOST  runs the HA VM?! ") == "which host runs the ha vm"
+    assert normalise("Is (Prod-5) at 192.0.2.10, with 3 hosts (3)?") == "is prod-5 at 192.0.2.10 with 3 hosts 3"
+    assert normalise("3 4") != normalise("34")
+    assert normalise("3.4") != normalise("34")
 
 
 def test_the_threshold_merges_phrasings_and_separates_topics():
     """Where the 0.6 in question_candidates has to sit: above the unrelated pair, below the alike
     one. Asserting both bounds is what stops a later tweak quietly merging everything."""
-    a = frozenset(normalise("Which host runs the HA VM?").split())
-    b = frozenset(normalise("HA VM host?").split())
-    c = frozenset(normalise("what is the zigbee coordinator firmware").split())
+    a = demand_terms(normalise("Which host runs the HA VM?").split())
+    b = demand_terms(normalise("HA VM host?").split())
+    c = demand_terms(normalise("what is the zigbee coordinator firmware").split())
     assert jaccard(a, b) >= 0.6, f"phrasings of one question must merge, got {jaccard(a, b):.2f}"
     assert jaccard(a, c) < 0.6, f"unrelated questions must not merge, got {jaccard(a, c):.2f}"
 
@@ -104,7 +100,18 @@ def test_question_candidates_keep_demand_for_different_numbers_separate(store):
         ask(store, f"Shed contains mower {number}?")
 
     candidates = store.question_candidates([NS])
-    assert {row["question"]: row["asked"] for row in candidates} == {"1 contains mower number shed": 2, "2 contains mower number shed": 2}
+    assert {row["question"]: row["asked"] for row in candidates} == {"shed contains mower 1": 2, "shed contains mower 2": 2}
+
+
+@pytest.mark.parametrize(("first", "second"), [("prod-5", "prod-6"), ("v2", "v3"), ("3 3", "3"), ("3 4", "4 3")])
+def test_demand_keeps_different_digit_sequences_separate(store, first, second):
+    for identifier in (first, second):
+        ask(store, f"Which backup uses {identifier} every morning?")
+        ask(store, f"Backup uses {identifier} every morning")
+    candidates = store.question_candidates([NS])
+    assert sorted(row["asked"] for row in candidates) == [2, 2]
+    assert all(len(row["examples"]) == 2 for row in candidates)
+    assert {row["question"] for row in candidates} == {f"backup uses {identifier} every morning" for identifier in (first, second)}
 
 
 def test_context_tasks_count_as_demand(store):

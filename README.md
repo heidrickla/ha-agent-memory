@@ -171,9 +171,9 @@ A forget applies only while the record is a candidate at the revision the model 
 | | |
 |---|---|
 | Where questions come from | `memory_questions` ranks what sessions actually asked; `memory_question_add` declares one |
-| Demand signal | asked often AND answered badly; a well-answered question scores near zero |
+| Demand signal | Asked often and answered badly. Similar queries group when their numeric terms occur in the same order. |
 | Who answers | the existing job queue and model worker, one refresh per idle poll, no scheduler |
-| Reading | `memory_answer` is a database read: no retrieval, no model call |
+| Reading | `memory_answer` matches the text after normalizing case, spacing and surrounding punctuation. Word order and digits are preserved. |
 | Freshness | `basis` digests the id, timestamp and text of every source record, so staleness is a string comparison |
 | Grounding | the answer cites `source_ids`; nothing in scope gives `No record in scope answers this.` |
 | Brevity | at most four sentences, and cut to `ANSWER_CHARS` on the way into the store |
