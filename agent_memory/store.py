@@ -26,6 +26,8 @@ if __package__:
 else:
     from filters import masked, screen, screen_fields, secret, url_credentials
 
+EXTRACTION_TAG_PREFIX = "extract"
+
 TYPES = (
     "architectural-decision",
     "constraint",
@@ -1035,10 +1037,15 @@ class Store:
                 self.audit(client, "forget", record_id=rid, detail=detail)
         return bool(cur.rowcount)
 
-    def pending_candidates(self, limit: int = 500) -> list[dict]:
-        """Live candidates in every namespace, oldest first."""
+    def pending_candidates(self, limit: int = 500, *, extracted_before: str | None = None) -> list[dict]:
+        """Live candidates in every namespace, oldest first, optionally eligible for extraction expiry."""
+        where = self._live(("candidate",))
+        params = ["candidate"]
+        if extracted_before is not None:
+            where += " and created_at < ? and instr(enrichment, ?) = 1"
+            params.extend((extracted_before, EXTRACTION_TAG_PREFIX))
         with self.lock:
-            rows = self.db.execute(f"select * from memories where {self._live(('candidate',))} order by created_at, id limit ?", ("candidate", limit)).fetchall()
+            rows = self.db.execute(f"select * from memories where {where} order by created_at, id limit ?", (*params, limit))
             return [self._row(r) for r in rows]
 
     def purge(self, deleted_days: int) -> int:
