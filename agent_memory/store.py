@@ -1567,7 +1567,8 @@ class Store:
         for d in rows:
             by_ns.setdefault(d["namespace"], []).append(d)
         for ns, items in by_ns.items():
-            name = ns.replace("/", "__") + ".md"
+            # Namespace components can contain underscores and Unicode, and exceed a filesystem's byte limit.
+            name = f"namespace-{hashlib.sha256(ns.encode('utf-8')).hexdigest()}.md"
             with open(os.path.join(out_dir, name), "w", encoding="utf-8") as fh:
                 fh.write(f"# {ns}\n\n")
                 for d in items:
