@@ -1138,9 +1138,9 @@ class Store:
     def stale_questions(self, limit: int = 20) -> list[dict]:
         """Questions never answered, or whose sources have moved since they were."""
         with self.lock:
-            rows = self.db.execute("select id from questions where status='active' order by answered_at is not null, updated_at limit ?", (limit * 4,)).fetchall()
-        out = [q for q in (self.get_question(r["id"]) for r in rows) if q and q["stale"]]
-        return out[:limit]
+            rows = self.db.execute("select id from questions where status='active' order by answered_at is not null, updated_at, id").fetchall()
+        stale = (q for r in rows if (q := self.get_question(r["id"])) and q["stale"])
+        return list(itertools.islice(stale, limit))
 
     def question_candidates(self, scopes: list[str], min_asked: int = 2, limit: int = 20) -> list[dict]:
         """Recurring questions the store answers badly, worst first, with the queries as evidence.
