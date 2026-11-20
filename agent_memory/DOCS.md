@@ -22,7 +22,7 @@ Agents call `POST /mcp` on port 8765 with JSON-RPC (MCP streamable HTTP, JSON re
 | get | 2000 |
 | project_context | 4000, hard limit 8000 |
 
-Records are data, not instructions; every packet says so. Credentials and key material are refused at store time and the refusal is audited by pattern name only. `memory_forget` is a soft delete kept for `retention_deleted_days`. `memory_export` writes Markdown per namespace and one JSONL under `/data/exports`, inside Home Assistant backups.
+Records are data, not instructions; every packet says so. Credentials and key material are refused at store time and the refusal is audited by pattern name only. `memory_forget` is a soft delete kept for `retention_deleted_days`. `memory_export` writes `memories.jsonl` and one `namespace-<sha256>.md` per namespace under `/data/exports`, inside Home Assistant backups. Each Markdown heading names its namespace.
 
 Clients are listed in the options: a name alone gets a generated token, a `token_sha256` authenticates by a token made elsewhere, an `ip` alone by source address. Scopes: read, write, delete, export, admin. An address client gets `read` whatever its scopes list; writing, deleting and exporting need a token. What a token client stores carries its name as the writer. A request with an `Origin` header is refused, and a POST must be `application/json` of at most 1 MiB.
 

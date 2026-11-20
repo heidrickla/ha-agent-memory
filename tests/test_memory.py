@@ -52,6 +52,23 @@ def rec(**kw):
     return base
 
 
+def test_export_keeps_markdown_for_both_namespaces(store, tmp_path):
+    records = {}
+    for namespace in ("gitea/octo__labs/tools", "gitea/octo/labs__tools"):
+        assert ns.valid_namespace(namespace)
+        records[namespace] = store.store(rec(namespace=namespace, content=f"Notes for {namespace}."), "desk")
+
+    out = tmp_path / "exports"
+    assert store.export(str(out))["namespaces"] == len(records)
+    exported = [json.loads(line) for line in (out / "memories.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert {row["id"] for row in exported} == {row["id"] for row in records.values()}
+    markdown = [path.read_text(encoding="utf-8") for path in out.glob("*.md")]
+    assert {doc.splitlines()[0] for doc in markdown} == {f"# {namespace}" for namespace in records}
+    for doc in markdown:
+        row = records[doc.splitlines()[0].removeprefix("# ")]
+        assert row["id"] in doc and row["content"] in doc
+
+
 def test_namespace_normalisation_accepts_ours_and_refuses_others():
     args = ("heidrickla", "example", ("forge.example", "192.0.2.20"))
     assert ns.normalize_remote("git@github.com:heidrickla/homelab.git", *args) == "github/heidrickla/homelab"
