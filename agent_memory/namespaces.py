@@ -83,12 +83,20 @@ def normalize_remote(url: str, github_owner: str, forge_owner: str, forge_hosts:
 
 
 MAX_NAMESPACE = 160  # GitHub's owner (39) and repository (100) limits fit
+NAMESPACE_PATTERN = r"(?:global|github/[\w.-]+/[\w.-]+|gitea/[\w.-]+/[\w.-]+|projects/[\w.-]+|topics/[\w.-]+|local/[\w.-]+)"
+NAMESPACE_RE = re.compile(NAMESPACE_PATTERN)
+LEGACY_MARKDOWN_RE = re.compile(NAMESPACE_PATTERN.replace("/", "__") + r"\.md")
 
 
 def valid_namespace(ns: str) -> bool:
     if not isinstance(ns, str) or len(ns) > MAX_NAMESPACE:
         return False
-    return bool(re.fullmatch(r"(global|github/[\w.-]+/[\w.-]+|gitea/[\w.-]+/[\w.-]+|projects/[\w.-]+|topics/[\w.-]+|local/[\w.-]+)", ns))
+    return bool(NAMESPACE_RE.fullmatch(ns))
+
+
+def is_legacy_markdown_name(name: str) -> bool:
+    # Owner renames can leave stored namespaces longer than the API's input limit.
+    return bool(LEGACY_MARKDOWN_RE.fullmatch(name))
 
 
 def is_repository(ns: str) -> bool:

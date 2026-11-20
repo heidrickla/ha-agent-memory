@@ -668,7 +668,7 @@ def revisions() -> list[str]:
 
 def build_with(rev: str, directory: Path) -> Path:
     """A database made by `agent_memory/store.py` as it was at `rev`, in a process of its own."""
-    for name in ("store.py", "filters.py"):
+    for name in ("store.py", "filters.py", "namespaces.py"):
         shown = git("show", f"{rev}:agent_memory/{name}")
         if shown.returncode == 0:
             (directory / name).write_bytes(shown.stdout)

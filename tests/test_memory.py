@@ -52,6 +52,10 @@ def rec(**kw):
     return base
 
 
+def markdown_name(namespace):
+    return f"namespace-{hashlib.sha256(namespace.encode()).hexdigest()}.md"
+
+
 def test_export_keeps_markdown_for_both_namespaces(store, tmp_path):
     records = {}
     for namespace in ("gitea/octo__labs/tools", "gitea/octo/labs__tools"):
@@ -69,27 +73,28 @@ def test_export_keeps_markdown_for_both_namespaces(store, tmp_path):
         assert row["id"] in doc and row["content"] in doc
 
 
-def test_export_replaces_only_legacy_markdown_for_exported_namespaces(store, tmp_path):
+def test_export_replaces_legacy_markdown_for_live_namespaces(store, tmp_path):
     namespaces = ("gitea/octo/tools", "gitea/octo/labs")
     out = tmp_path / "exports"
     out.mkdir()
     for namespace in namespaces:
         row = store.store(rec(namespace=namespace, content=f"Notes for {namespace}."), "desk")
         (out / (namespace.replace("/", "__") + ".md")).write_text(f"# {namespace}\n\n## {row['title']}\n", encoding="utf-8")
-    unrelated = {"README.md": "# Guide\n", "gitea__octo__other.md": "# gitea/octo/other\n", "notes.txt": "Keep these notes.\n"}
+    unrelated = {"README.md": "# Guide\n", "gitea__octo.md": "# Notes\n", "local__☃.md": "# Winter\n", "notes.txt": "Keep these notes.\n"}
     for name, content in unrelated.items():
         (out / name).write_text(content, encoding="utf-8")
 
     assert store.export(str(out))["namespaces"] == 2
-    current = {f"namespace-{hashlib.sha256(namespace.encode()).hexdigest()}.md": namespace for namespace in namespaces}
-    assert {p.name for p in out.iterdir()} == {*current, *unrelated, "memories.jsonl"}
+    current = {markdown_name(namespace): namespace for namespace in namespaces}
+    assert {p.name for p in out.iterdir()} == {*current, *unrelated, "memories.jsonl", "manifest.json"}
+    assert json.loads((out / "manifest.json").read_text(encoding="utf-8"))["files"] == sorted([*current, "memories.jsonl"])
     for name, namespace in current.items():
         assert (out / name).read_text(encoding="utf-8").startswith(f"# {namespace}\n\n")
     for name, content in unrelated.items():
         assert (out / name).read_text(encoding="utf-8") == content
 
 
-def test_export_keeps_a_legacy_filename_collision_for_another_namespace(store, tmp_path):
+def test_export_cleans_a_legacy_filename_collision_and_preserves_symlinks(store, tmp_path):
     store.store(rec(namespace="gitea/octo__labs/tools"), "desk")
     store.store(rec(namespace="gitea/octo/labs"), "desk")
     collision = tmp_path / "gitea__octo__labs__tools.md"
@@ -101,8 +106,102 @@ def test_export_keeps_a_legacy_filename_collision_for_another_namespace(store, t
     link.symlink_to(target)
 
     assert store.export(str(tmp_path))["namespaces"] == 2
-    assert collision.read_bytes() == content
+    assert not collision.exists()
     assert link.is_symlink() and target.read_bytes() == b"# gitea/octo/labs\n"
+
+
+def test_export_retires_legacy_markdown_without_live_records(store, tmp_path):
+    row = store.store(rec(), "desk")
+    long_owner = "a" * ns.MAX_NAMESPACE
+    store.rename_namespaces("gitea/example/", f"gitea/{long_owner}/")
+    renamed = store.get(row["id"])["namespace"]
+    assert len(renamed) > ns.MAX_NAMESPACE
+    store.forget(row["id"], "desk")
+    names = (NS, renamed, "global", "local/é__scope", "topics/topic", "projects/proj", "github/owner/repo")
+    legacy = {tmp_path / (name.replace("/", "__") + ".md"): name for name in names}
+    for path, name in legacy.items():
+        path.write_text(f"# {name}\n\n## Archived notes\n", encoding="utf-8")
+
+    assert store.export(str(tmp_path))["namespaces"] == 0
+    assert all(not path.exists() for path in legacy)
+
+    later = tmp_path / "local__later.md"
+    later.write_text("Files created after migration are outside it.\n", encoding="utf-8")
+    store.export(str(tmp_path))
+    assert later.is_file()
+
+
+def test_export_prunes_the_manifest_when_a_namespace_disappears(store, tmp_path):
+    row = store.store(rec(), "desk")
+    store.export(str(tmp_path))
+    markdown = tmp_path / markdown_name(NS)
+    assert markdown.is_file()
+
+    store.forget(row["id"], "desk")
+    assert store.export(str(tmp_path))["namespaces"] == 0
+    assert not markdown.exists()
+    assert json.loads((tmp_path / "manifest.json").read_text(encoding="utf-8")) == {"files": ["memories.jsonl"]}
+
+
+def test_export_preserves_unrelated_files(store, tmp_path):
+    store.store(rec(), "desk")
+    notes = tmp_path / "notes.md"
+    notes.write_bytes(b"Unrelated notes\n")
+    unlisted = tmp_path / markdown_name("local/unlisted")
+    unlisted.write_bytes(b"Unlisted Markdown\n")
+    markdown = tmp_path / markdown_name(NS)
+    markdown.symlink_to(notes)
+
+    store.export(str(tmp_path))
+    store.export(str(tmp_path))
+    assert notes.read_bytes() == b"Unrelated notes\n"
+    assert unlisted.read_bytes() == b"Unlisted Markdown\n"
+    assert markdown.read_text(encoding="utf-8").startswith(f"# {NS}\n")
+
+
+def test_export_rejects_manifest_paths_outside_the_export_names(store, tmp_path):
+    out = tmp_path / "exports"
+    out.mkdir()
+    notes = tmp_path / "notes.md"
+    notes.write_bytes(b"Unrelated notes\n")
+    (out / "manifest.json").write_text(json.dumps({"files": ["../notes.md"]}), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Invalid export manifest"):
+        store.export(str(out))
+    assert notes.read_bytes() == b"Unrelated notes\n"
+
+
+@pytest.mark.parametrize("previous_export", [False, True])
+def test_export_recovers_after_interruption_before_manifest_commit(store, tmp_path, monkeypatch, previous_export):
+    out = tmp_path / "exports"
+    if previous_export:
+        store.export(str(out))
+    row = store.store(rec(), "desk")
+    markdown = out / markdown_name(NS)
+    manifest = out / "manifest.json"
+    replace = Path.replace
+
+    def interrupt_manifest(source, target):
+        if target == manifest and markdown.is_file():
+            raise RuntimeError("interrupted after writing Markdown")
+        return replace(source, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "replace", interrupt_manifest)
+        with pytest.raises(RuntimeError, match="interrupted after writing Markdown"):
+            store.export(str(out))
+    assert markdown.is_file()
+    if previous_export:
+        assert json.loads(manifest.read_text(encoding="utf-8")) == {"files": ["memories.jsonl"]}
+    else:
+        assert not manifest.exists()
+
+    store.db.close()
+    reopened = Store(str(tmp_path / "m.sqlite"))
+    reopened.forget(row["id"], "desk")
+    assert reopened.export(str(out))["namespaces"] == 0
+    assert {path.name for path in out.iterdir()} == {"manifest.json", "memories.jsonl"}
+    assert json.loads(manifest.read_text(encoding="utf-8")) == {"files": ["memories.jsonl"]}
 
 
 def test_namespace_normalisation_accepts_ours_and_refuses_others():
