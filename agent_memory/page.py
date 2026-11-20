@@ -126,26 +126,39 @@ def browse_href(**filters: str | int) -> str:
 # --- sections ---------------------------------------------------------------------------------------------
 
 
-def tiles(d: dict[str, Any]) -> str:
+def health_strip(d: dict[str, Any]) -> str:
     h = d["health"]
     enrich, emb = h.get("enrichment") or {}, h.get("embeddings") or {}
     servers = enrich.get("servers") or []
     offline = sum(not s.get("live", False) for s in servers)
-    status_ok = h.get("status") == "ok"
     encoder = emb.get("encoder", "off")
-    vector_total = int(emb.get("records") or 0)
-    vector_current = int(emb.get("current") or 0)
-    coverage = f"{100 * vector_current / vector_total:.0f}%" if encoder == "available" and vector_total else "Off" if encoder == "off" else "Unavailable"
-    coverage_note = f"{vector_current} of {vector_total} vectors current" if encoder == "available" and vector_total else "Search uses full text"
     status_detail = "Encoder available" if encoder == "available" else "Search using full text"
     if offline:
         status_detail += f" · {offline} of {len(servers)} model endpoints offline"
     if h.get("denied"):
         status_detail += f" · {h['denied']} denied calls"
-    healthy = status_ok and not offline and encoder != "unavailable" and not h.get("denied")
+    if h.get("status") == "error":
+        status_detail = h.get("reason") or "Panel data unavailable"
+    if "now" in d:
+        status_detail += f" · checked {local(d['now'], '%Y-%m-%d %H:%M')}"
+    healthy = h.get("status") == "ok" and not offline and encoder != "unavailable" and not h.get("denied")
     status_name = "Memory service operational" if healthy else "Memory service needs attention"
     status_cls = "good-text" if healthy else "warn-text"
     status_text = "Operational" if healthy else "Needs attention"
+    return (
+        f"<section class=healthstrip><div><strong>{status_name}</strong><div class=detail>{esc(status_detail)}</div></div>"
+        f'<div class="state {status_cls}"><span class=tiny-dot></span>{status_text}</div></section>'
+    )
+
+
+def tiles(d: dict[str, Any]) -> str:
+    h = d["health"]
+    emb = h.get("embeddings") or {}
+    encoder = emb.get("encoder", "off")
+    vector_total = int(emb.get("records") or 0)
+    vector_current = int(emb.get("current") or 0)
+    coverage = f"{100 * vector_current / vector_total:.0f}%" if encoder == "available" and vector_total else "Off" if encoder == "off" else "Unavailable"
+    coverage_note = f"{vector_current} of {vector_total} vectors current" if encoder == "available" and vector_total else "Search uses full text"
 
     def kpi(label: str, value: str, note: str, href: str = "", tone: str = "") -> str:
         tag = "a" if href else "div"
@@ -153,8 +166,6 @@ def tiles(d: dict[str, Any]) -> str:
         return f'<{tag} class="kpi{" metric-link" if href else ""}"{link}><div class=kpi-label>{esc(label)}</div><div class="kpi-value {tone}">{esc(value)}</div><div class=kpi-note>{esc(note)}</div></{tag}>'
 
     return (
-        f"<section class=healthstrip><div><strong>{status_name}</strong><div class=detail>{esc(status_detail)} · checked {esc(local(d['now'], '%Y-%m-%d %H:%M'))}</div></div>"
-        f'<div class="state {status_cls}"><span class=tiny-dot></span>{status_text}</div></section>'
         '<section class=kpis aria-label="Key metrics">'
         + kpi("Stored records", str(h.get("records", "—")), f"{h.get('namespaces', '—')} namespaces", browse_href())
         + kpi("Review candidates", str(h.get("candidates", "—")), "Awaiting agent review", browse_href(status="candidate"), "amber")
@@ -491,11 +502,14 @@ def browser_view(d: dict[str, Any], browser: dict) -> str:
 
 def render(d: dict[str, Any], browser: dict | None = None) -> str:
     selected = "browse" if browser is not None else "overview"
-    content = (
-        browser_view(d, browser)
-        if browser is not None
-        else (
-            tiles(d)
+    if d["health"].get("status") == "error":
+        content = health_strip(d)
+    elif browser is not None:
+        content = browser_view(d, browser)
+    else:
+        content = (
+            health_strip(d)
+            + tiles(d)
             + "<div class=overviewgrid>"
             + records_card(d)
             + models_card(d)
@@ -510,7 +524,6 @@ def render(d: dict[str, Any], browser: dict | None = None) -> str:
             + connect_card(d)
             + "</div>"
         )
-    )
     return (
         f'<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">'
         f"<title>Agent Memory</title><style>{CSS}</style><main>"

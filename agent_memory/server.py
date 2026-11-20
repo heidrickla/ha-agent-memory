@@ -15,6 +15,7 @@ be `application/json` of at most `MAX_BODY` bytes. Standard library only.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
 import hashlib
 import hmac
@@ -213,7 +214,8 @@ class App:
         except Exception as err:
             LOG.warning("health: readiness: %s", type(err).__name__)
             ready = {"ready": False, "schema": None, "reason": f"readiness failed ({type(err).__name__})"}
-        doc: dict = {"version": mcp.VERSION, **ready, "status": "ok", "uptime_s": int(time.time() - self.started)}
+        now = dt.datetime.now(dt.UTC)
+        doc: dict = {"version": mcp.VERSION, **ready, "status": "ok", "uptime_s": int(now.timestamp() - self.started), "checked_at": now.isoformat()}
         failed: list[str] = []
 
         def section(name: str, build: Callable[[], dict]) -> dict | None:
@@ -250,20 +252,18 @@ class App:
             doc["status"] = "error"
         return doc
 
-    def guarded[T](self, build: Callable[[dict], T]) -> T:
-        """`build` made from `health`, and when the document or `build` fails (serialization for /health, drawing
-        for the panel), from the short document `{version, ready, schema, reason, status: "error"}` made from the
-        readiness result (not ready when that too is unavailable). Every route that answers from the health
-        document goes through here, so none of them drops the connection over what the document holds."""
+    def guarded[T](self, build: Callable[[dict], T], *, fallback: Callable[[dict], T] | None = None) -> T:
+        """On failure, render the short error document with the route's fallback or its usual renderer."""
+        answer = None
         try:
-            return build(self.health())
+            answer = self.health()
+            return build(answer)
         except Exception as err:
             failed = type(err).__name__
         LOG.warning("health: the document failed: %s", failed)
-        try:
-            answer = self.store.readiness()
-        except Exception:
-            answer = None
+        if answer is None:
+            with contextlib.suppress(Exception):
+                answer = self.store.readiness()
         answer = answer if isinstance(answer, dict) else {}
         schema, reason = answer.get("schema"), answer.get("reason")
         doc = {
@@ -273,15 +273,30 @@ class App:
             "reason": "; ".join([reason if isinstance(reason, str) else "", f"health failed ({failed})"]).removeprefix("; "),
             "status": "error",
         }
-        return build(doc)
+        return (fallback or build)(doc)
 
     def health_body(self) -> bytes:
         """What /health answers: the document as JSON, whatever it holds."""
         return self.guarded(lambda doc: json.dumps(doc, ensure_ascii=False).encode())
 
-    def panel_html(self, host: str, browser: dict | None) -> str:
-        """What the panel answers: the page drawn from the health document, or from the short one."""
-        return self.guarded(lambda doc: page.render(self.panel_data(host, doc), browser))
+    def panel_html(self, host: str, query: dict[str, list[str]] | None) -> str | None:
+        """Render the panel, returning None for an invalid browser filter."""
+
+        def unavailable(doc: dict) -> str:
+            return page.render({"health": doc})
+
+        def render(doc: dict) -> str | None:
+            if doc["status"] == "error":
+                return unavailable(doc)
+            if query is None:
+                return page.render(self.panel_data(host, doc))
+            try:
+                browser = self.browser_data(query)
+            except ValueError:
+                return None
+            return page.render(self.panel_data(host, doc, overview=False), browser)
+
+        return self.guarded(render, fallback=unavailable)
 
     def count_request(self) -> None:
         """A counter that holds something else must not take a request down."""
@@ -299,14 +314,17 @@ class App:
         generated = set(self.generated)
         return [{"name": c.get("name"), "by": "generated token" if c.get("name") in generated else "token" if c.get("token_sha256") else "address"} for c in self.auth.clients]
 
-    def panel_data(self, host: str = "", health: dict | None = None) -> dict:
+    def panel_data(self, host: str = "", health: dict | None = None, *, overview: bool = True) -> dict:
         """`host` is the name the browser used for Home Assistant, from the ingress proxy's forwarded headers.
         `health` is the document the page shows; `panel_html` passes the one `guarded` made."""
-        now = dt.datetime.now(dt.UTC)
+        health = self.guarded(lambda doc: doc) if health is None else health
+        now = dt.datetime.fromisoformat(health["checked_at"])
+        data = {"now": now, "health": health}
+        if not overview:
+            return data
         since = (now - dt.timedelta(hours=24)).isoformat(timespec="seconds")
         connect = {"url": mcp_url(host), "clients": self.client_rows()}
-        health = self.guarded(lambda doc: doc) if health is None else health
-        return {"now": now, "health": health, "counts": self.store.panel_counts(since), "audit": self.audit_tail(), "unused": self.store.unused(), "connect": connect}
+        return {**data, "counts": self.store.panel_counts(since), "audit": self.audit_tail(), "unused": self.store.unused_at(now), "connect": connect}
 
     def browser_data(self, query: dict[str, list[str]]) -> dict:
         """Read-only, bounded record review for an authenticated Home Assistant ingress request."""
@@ -453,12 +471,11 @@ def make_handler(app: App):
                 if view not in ("overview", "browse"):
                     self._send(404, b"not found\n", "text/plain; charset=utf-8")
                     return
-                try:
-                    browser = app.browser_data(query) if view == "browse" else None
-                except ValueError:
+                html = app.panel_html(forwarded_host(self.headers.get("X-Forwarded-Host")), query if view == "browse" else None)
+                if html is None:
                     self._send(400, b"invalid browser filter\n", "text/plain; charset=utf-8")
                     return
-                self._send(200, app.panel_html(forwarded_host(self.headers.get("X-Forwarded-Host")), browser).encode(), "text/html; charset=utf-8")
+                self._send(200, html.encode(), "text/html; charset=utf-8")
             elif path == "/mcp":
                 self._send(405, b"", extra={"Allow": "POST"})
             elif path.startswith("/api/"):

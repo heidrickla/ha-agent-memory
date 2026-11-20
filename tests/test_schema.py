@@ -909,10 +909,10 @@ def test_the_short_error_document_says_not_ready_when_readiness_is_unavailable_t
 PANEL_OWN = {"store", "auth", "auth.clients"}
 
 
-def get_panel(app: srv.App) -> str:
+def get_panel(app: srv.App, view: str = "overview") -> str:
     server = srv.serve(app, 0, host="127.0.0.1")
     try:
-        request = urllib.request.Request(f"http://127.0.0.1:{server.server_address[1]}/", headers={"X-Ingress-Path": "/api/hassio_ingress/x"})
+        request = urllib.request.Request(f"http://127.0.0.1:{server.server_address[1]}/?view={view}", headers={"X-Ingress-Path": "/api/hassio_ingress/x"})
         with urllib.request.urlopen(request, timeout=10) as resp:
             assert resp.status == 200 and resp.headers["Content-Type"].startswith("text/html")
             return resp.read().decode()
@@ -934,6 +934,34 @@ def test_the_panel_says_it_needs_attention_when_the_health_document_fails(tmp_pa
     assert "Memory service operational" in get_panel(app)
     app.started = None
     assert "Memory service needs attention" in get_panel(app)
+
+
+@pytest.mark.parametrize("view", ["overview", "browse"])
+def test_the_panel_answers_when_the_database_is_closed(tmp_path, monkeypatch, view):
+    app = srv.App({}, str(tmp_path))
+    monkeypatch.setattr(srv, "INGRESS_PEER", "127.0.0.1")
+    app.store.db.close()
+
+    health = get_health(app)
+    assert health["ready"] is False and "ProgrammingError" in health["reason"]
+    html = get_panel(app, view)
+    assert "Memory service needs attention" in html
+    assert "ProgrammingError" in html
+
+
+def test_the_panel_does_not_retry_a_failed_panel_query(tmp_path, monkeypatch):
+    app = srv.App({}, str(tmp_path))
+    calls = 0
+
+    def failed_counts(_since):
+        nonlocal calls
+        calls += 1
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(app.store, "panel_counts", failed_counts)
+    assert get_health(app)["ready"] is True
+    assert "OperationalError" in get_panel(app)
+    assert calls == 1
 
 
 def test_a_request_counter_that_is_not_a_number_does_not_take_a_request_down(tmp_path):

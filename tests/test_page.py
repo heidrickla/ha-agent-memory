@@ -190,6 +190,24 @@ def test_the_panel_carries_the_unused_list(panel_http):
     assert s == 200 and "<span>Unused records</span>" in html_page
 
 
+def test_the_overview_uses_the_health_sample_for_its_time_windows(panel_http, monkeypatch):
+    _, app = panel_http
+    health = {**app.health(), "checked_at": NOW.isoformat()}
+    counts, unused = app.store.panel_counts, app.store.unused_at
+
+    def counts_at(since):
+        assert since == (NOW - dt.timedelta(hours=24)).isoformat(timespec="seconds")
+        return counts(since)
+
+    def unused_at(now):
+        assert now == NOW
+        return unused(now)
+
+    monkeypatch.setattr(app.store, "panel_counts", counts_at)
+    monkeypatch.setattr(app.store, "unused_at", unused_at)
+    assert app.panel_data(health=health)["now"] == NOW
+
+
 def test_record_browser_is_read_only_filtered_and_escaped(panel_http, monkeypatch):
     base, app = panel_http
     active = app.store.store(rec(title="<b>Router</b> restarts", content="Check the gateway before restarting."), "desk")
