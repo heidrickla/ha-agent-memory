@@ -387,7 +387,11 @@ class Worker:
         the next server, and is marked down until its next probe.
         """
         last: Exception | None = None
-        for i in self.pool.order():
+        attempted: set[int] = set()
+        # Losing the last live server in a tier opens the next tier during this call.
+        while remaining := [i for i in self.pool.order() if i not in attempted]:
+            i = remaining[0]
+            attempted.add(i)
             with self.pool.using(i) as client:
                 base = getattr(client, "base", "")
                 for model in self.models_for(kind):

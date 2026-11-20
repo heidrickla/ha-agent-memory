@@ -216,6 +216,20 @@ def test_the_router_serves_while_it_answers_and_the_hosts_direct_only_when_it_do
     assert w.step() is True and router.calls == ["extract:memory-model"] * 2 and len(desk.calls) == 1
 
 
+def test_the_same_job_reaches_a_direct_host_when_the_last_router_disconnects(tmp_path):
+    router = FakeServer("http://router/v1", fail=urllib.error.URLError(ConnectionRefusedError(111, "refused")))
+    fallback = FakeServer("http://fallback/v1", fail=TimeoutError())
+    desk = FakeServer("http://desk/v1")
+    w, store = worker_with(tmp_path, router, fallback, desk)
+    w.pool = Pool([router, fallback, desk], tiers=[0, 0, 1])
+    queue_extract(store)
+    job = store.next_job()
+
+    assert w.step() is True
+    assert router.calls == fallback.calls == desk.calls == ["extract:memory-model"]
+    assert store.next_job() is None and store.job_attempts(job["id"]) == 0
+
+
 def test_the_review_keeps_two_workers_behind_one_router(tmp_path):
     app = srv.App({"clients": [], "github_owner": "heidrickla", "forge_owner": "heidrickla", "forge_hosts": [], "project_links": [], "hubs": [NS]}, str(tmp_path))
     router = FakeServer("http://router/v1", delay=0.2)
