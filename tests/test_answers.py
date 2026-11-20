@@ -156,6 +156,22 @@ def test_the_worker_rewrites_a_stale_answer(store):
     assert q["answer"] == "On Prod-3." and q["stale"] is False
 
 
+def test_the_worker_refreshes_a_stale_answer_behind_older_fresh_answers(store):
+    older = [store.add_question(NS, f"Which shed contains mower {i}?", "desk") for i in range(10, 14)]
+    rid = record(store, "The HA VM host", "The HA VM runs on Prod-5.")
+    target = store.add_question(NS, QUESTION, "desk")
+    for q in older:
+        store.set_answer(q["id"], NOTHING_KNOWN, "", [], store.basis_for(NS, q["question"]))
+        store.db.execute("update questions set updated_at=? where id=?", ("2026-09-01T00:00:00Z", q["id"]))
+    store.set_answer(target["id"], "On Prod-5.", "", [rid], store.basis_for(NS, QUESTION))
+    store.update(rid, {"content": "The HA VM now runs on Prod-3."}, "desk", store.get(rid)["revision"])
+
+    worker = Worker(store, OPTIONS, ollama=FakeOllama("On Prod-3."))
+    assert worker.step() is True
+    answer = store.get_question(target["id"])
+    assert answer["answer"] == "On Prod-3." and answer["stale"] is False
+
+
 def test_nothing_to_summarise_is_answered_without_calling_the_model(store):
     """A question no record answers gets the honest reply, not an invented one."""
     store.add_question(NS, "what colour is the garage door opener", "desk")
