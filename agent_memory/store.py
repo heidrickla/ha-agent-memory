@@ -1301,10 +1301,13 @@ class Store:
             pass
 
     def unused(self, days: int = 30, limit: int = 20) -> dict:
+        return self.unused_at(dt.datetime.now(dt.UTC), days, limit)
+
+    def unused_at(self, now: dt.datetime, days: int = 30, limit: int = 20) -> dict:
         """Active records created more than `days` ago that nothing returned in that time, oldest
         first. `complete` is False until counting has run for `days`: before that the list would
         name records that were not counted, not records nobody asked for."""
-        cutoff = (dt.datetime.now(dt.UTC) - dt.timedelta(days=days)).isoformat(timespec="seconds")
+        cutoff = (now - dt.timedelta(days=days)).isoformat(timespec="seconds")
         started = self.db.execute("select min(at) from audit where action='usage-start'").fetchone()[0]
         where = "m.status='active' and m.deleted_at is null and m.created_at < ? and (u.last_returned_at is null or u.last_returned_at < ?)"
         with self.lock:
