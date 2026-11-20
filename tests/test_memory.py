@@ -131,6 +131,18 @@ def test_export_retires_legacy_markdown_without_live_records(store, tmp_path):
     assert later.is_file()
 
 
+def test_export_preserves_a_legacy_shaped_note_with_a_different_heading(store, tmp_path):
+    legacy = tmp_path / "topics__retired.md"
+    legacy.write_text("# topics/retired\n\n## Archived notes\n", encoding="utf-8")
+    note = tmp_path / "topics__personal.md"
+    content = "# topics/other\n\nPersonal notes.\n"
+    note.write_text(content, encoding="utf-8")
+
+    assert store.export(str(tmp_path))["namespaces"] == 0
+    assert not legacy.exists()
+    assert note.read_text(encoding="utf-8") == content
+
+
 def test_export_prunes_the_manifest_when_a_namespace_disappears(store, tmp_path):
     row = store.store(rec(), "desk")
     store.export(str(tmp_path))
