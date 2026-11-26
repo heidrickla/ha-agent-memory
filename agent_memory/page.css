@@ -24,6 +24,7 @@
 .legend.inline { margin-bottom: var(--sp-3); }
 .legend.inline > span, .legend.inline > a { display: inline-flex; align-items: center; gap: 6px; min-height: 28px; color: var(--dim); }
 .legend b { color: var(--text); }
+.tile .badge { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .badge .dot { width: 6px; height: 6px; margin-right: 5px; }
 .type-list, .namespace-list { display: grid; }
 .type-link, .namespace-link, .memory-item { color: var(--text); }
@@ -52,7 +53,8 @@ summary { cursor: pointer; color: var(--dim); font-size: var(--fs-md); min-heigh
 .list { display: grid; gap: 6px; }
 .metric { display: grid; grid-template-columns: 170px 1fr 35px; gap: 9px; align-items: center; font-size: var(--fs-sm); }
 .metric .val { text-align: right; }
-.metric.ns { grid-template-columns: minmax(0, 170px) 1fr 35px 45px; }
+.metric.ns { grid-template-columns: 80px minmax(0, 1fr) 110px 56px; }
+.metric.ns .dim { overflow-wrap: anywhere; }
 .metric code, .server code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .server { display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto; align-items: center; gap: var(--sp-2); font-size: var(--fs-sm); }
 .server code { min-width: 0; }
