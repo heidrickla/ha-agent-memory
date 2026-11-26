@@ -4,7 +4,7 @@ Home Assistant add-on: one shared, bounded memory for Claude Code, Codex and oth
 
 ## Redesigned panel review
 
-Lewis approved this visual direction on 2026-11-01. The capture shows the implemented overview with invented records and service readings. It is a local review preview, not the live Home Assistant panel.
+Lewis approved this visual direction on 2026-11-01. The capture shows the implemented overview with invented records and service readings. It is a local review preview, not the live Home Assistant panel; it was retaken on 2026-11-26 in the airgap theme.
 
 ![The redesigned Agent Memory overview with service health, key metrics, record composition and model status](docs/images/agent-memory-overview-review.png)
 
@@ -246,6 +246,9 @@ A client listed by name alone gets a token the add-on generates; it is logged on
 python -m pytest -q tests
 python -m ruff check .
 python -m ruff format --check .
+theme-sync check agent_memory/airgap-theme
 ```
+
+The panel wears the shared airgap theme, vendored into `agent_memory/airgap-theme` with `theme-sync copy agent_memory/airgap-theme` (from the airgap-theme repository) and served at `airgap-theme/theme.css` and `airgap-theme/theme.js`, relative to the ingress path. `agent_memory/page.css` holds only this page's layout.
 
 `.github/workflows/ci.yml` runs these with yamllint, shellcheck, hadolint and the add-on linter, then builds the image for amd64 and aarch64 and runs `tests/run_image.sh` against each. `.gitea/workflows/validate.yml` runs the lint and tests on a Gitea or Forgejo runner, and `.gitea/workflows/image.yml` builds the image there for amd64 and aarch64 and starts each.

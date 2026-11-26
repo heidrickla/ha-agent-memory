@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.0
+
+- The panel wears the shared airgap theme (airgap-theme 1.0.0) with its animated background and light/dark toggle. The theme is vendored in `airgap-theme/`, served at `airgap-theme/theme.css` and `airgap-theme/theme.js` to ingress callers, and linked by relative URLs; `page.css` keeps only the page's layout. The page's structure, links and read-only behavior are unchanged.
+
 ## 0.23.0
 
 - `memory_candidate_add` and `POST /api/candidate_add` let clients with the `write` scope propose a screened candidate with session and line provenance. Exact content already held by an active record or pending candidate is refused with its record ID. Submissions appear in candidate counts and enter nightly review and expiry.
