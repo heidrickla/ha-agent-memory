@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import sys
+import urllib.request
 from pathlib import Path
 
 import pytest
@@ -105,6 +106,28 @@ def test_page_draws_every_card_from_live_shaped_data():
     assert "other <b>2</b>" in out  # actions past the top six are folded
 
 
+THEME_DIR = Path(__file__).resolve().parent.parent / "agent_memory" / "airgap-theme"
+
+
+def test_the_page_links_the_vendored_theme_before_its_own_styles():
+    # `theme-sync check agent_memory/airgap-theme` proves the copy is byte-identical to the pinned theme.
+    out = page.render(data())
+    assert out.index('href="airgap-theme/theme.css"') < out.index("<style>")
+    assert 'src="airgap-theme/theme.js"' in out and "data-theme-toggle" in out
+    for name in ("theme.css", "theme.js"):
+        assert (THEME_DIR / name).read_text(encoding="utf-8").startswith("/* airgap-theme 1."), name
+
+
+def test_the_theme_files_are_served_to_the_ingress_only(panel_http):
+    base, _ = panel_http
+    for path, ctype in (("/airgap-theme/theme.css", "text/css"), ("/airgap-theme/theme.js", "text/javascript")):
+        req = urllib.request.Request(base + path, headers={"X-Ingress-Path": "/api/hassio_ingress/x"})
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            assert resp.status == 200 and resp.headers["Content-Type"].startswith(ctype)
+            assert resp.read() == (THEME_DIR / path.rsplit("/", 1)[1]).read_bytes()
+        assert call(base, path)[0] == 404, "a caller without the ingress header gets nothing"
+
+
 def test_hour_columns_carry_their_count_and_the_busiest_hour():
     out = page.render(data())
     assert "busiest hour 40" in out
@@ -115,7 +138,7 @@ def test_hour_columns_carry_their_count_and_the_busiest_hour():
 def test_colours_in_svg_go_through_style():
     out = page.render(data())
     assert 'fill="var(' not in out and 'stroke="var(' not in out
-    assert 'style="fill:var(--s1)"' in out
+    assert 'style="fill:var(--cyan)"' in out
 
 
 def test_denied_calls_and_a_dead_encoder_are_flagged():
@@ -142,7 +165,7 @@ def test_empty_store_draws_empty_states():
     assert "No audit rows yet." in out and "busiest hour 0" in out
     assert "Off: no model server configured" in out and "search is full-text only" in out
     assert "No run yet; next at 03:00." in out and "No sweep yet." in out
-    assert ">-</text>" in out  # the search ring with nothing to count
+    assert "<b>-</b>" in out  # the search ring with nothing to count
 
 
 def test_counts_split_status_and_type_and_keep_to_the_window(panel_http):
@@ -164,7 +187,7 @@ def test_counts_split_status_and_type_and_keep_to_the_window(panel_http):
 def test_the_unused_card_waits_for_its_window_then_lists_records():
     waiting = {"days": 30, "counting_since": "2026-10-01T12:00:00+00:00", "complete": False, "count": 0, "records": []}
     out = page.render(data(unused=waiting))
-    assert "<span>Unused records</span>" in out and "the list starts 2026-10-31" in out
+    assert "<i></i>Unused records<" in out and "the list starts 2026-10-31" in out
     row = {
         "id": "aaaaaaaa-0000-4000-8000-000000000001",
         "namespace": NS,
@@ -187,7 +210,7 @@ def test_the_panel_carries_the_unused_list(panel_http):
     base, app = panel_http
     assert app.panel_data()["unused"]["complete"] is False
     s, html_page = call(base, "/", headers={"X-Ingress-Path": "/api/hassio_ingress/x"})
-    assert s == 200 and "<span>Unused records</span>" in html_page
+    assert s == 200 and "<i></i>Unused records<" in html_page
 
 
 def test_the_overview_uses_the_health_sample_for_its_time_windows(panel_http, monkeypatch):

@@ -31,6 +31,7 @@ import time
 import urllib.request
 from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -44,6 +45,9 @@ from store import TYPES, SchemaTooNew, Store
 LOG = logging.getLogger("agent-memory")
 INGRESS_NETS = ("172.30.32.", "172.30.33.")  # Home Assistant's ingress proxy addresses
 INGRESS_PEER = "172.30.32.2"  # Supervisor ingress; a request header alone is not authentication.
+# The vendored airgap theme the page links by relative URL, so ingress keeps working.
+THEME_DIR = Path(__file__).with_name("airgap-theme")
+THEME_FILES = {"/airgap-theme/theme.css": ("theme.css", "text/css; charset=utf-8"), "/airgap-theme/theme.js": ("theme.js", "text/javascript; charset=utf-8")}
 # REST reads and the tool whose scope each needs: the same rule as the MCP tool.
 REST_GET = {
     "/api/bootstrap": "memory_bootstrap",
@@ -476,6 +480,9 @@ def make_handler(app: App):
                     self._send(400, b"invalid browser filter\n", "text/plain; charset=utf-8")
                     return
                 self._send(200, html.encode(), "text/html; charset=utf-8")
+            elif path in THEME_FILES and self._ingress():
+                name, ctype = THEME_FILES[path]
+                self._send(200, (THEME_DIR / name).read_bytes(), ctype)
             elif path == "/mcp":
                 self._send(405, b"", extra={"Allow": "POST"})
             elif path.startswith("/api/"):
