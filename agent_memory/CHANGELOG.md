@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.1
+
+- The unused-records rows give the type and age columns room, and a model address in a maintenance tile is cut with an ellipsis instead of overflowing.
+
 ## 0.24.0
 
 - The panel wears the shared airgap theme (airgap-theme 1.0.0) with its animated background and light/dark toggle. The theme is vendored in `airgap-theme/`, served at `airgap-theme/theme.css` and `airgap-theme/theme.js` to ingress callers, and linked by relative URLs; `page.css` keeps only the page's layout. The page's structure, links and read-only behavior are unchanged.
