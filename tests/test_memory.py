@@ -529,6 +529,42 @@ def rpc(base, method, params=None, mid=1, headers=None):
     return call(base, "/mcp", {"jsonrpc": "2.0", "id": mid, "method": method, "params": params or {}}, headers)
 
 
+INIT = {"capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}
+
+
+@pytest.mark.parametrize("asked", ["2026-07-28", "1900-01-01", "2024-11-05", None])
+def test_initialize_answers_the_newest_supported_version_for_one_it_does_not_implement(http, asked):
+    base, _ = http
+    s, init = rpc(base, "initialize", {**INIT, "protocolVersion": asked})
+    assert s == 200 and init["result"]["protocolVersion"] == mcp.PROTOCOLS[0]
+
+
+@pytest.mark.parametrize("asked", mcp.PROTOCOLS)
+def test_initialize_echoes_a_supported_version(http, asked):
+    base, _ = http
+    s, init = rpc(base, "initialize", {**INIT, "protocolVersion": asked})
+    assert s == 200 and init["result"]["protocolVersion"] == asked
+
+
+def test_a_request_naming_an_unimplemented_version_in_its_header_is_refused_as_legacy(http):
+    """A dual-era client's first modern request must fail with no modern error, so it falls back."""
+    base, _ = http
+    s, body = rpc(base, "tools/list", headers={"MCP-Protocol-Version": "2026-07-28"})
+    assert s == 400 and body["supported"] == list(mcp.PROTOCOLS) and body["requested"] == "2026-07-28"
+    assert "jsonrpc" not in body  # not an UnsupportedProtocolVersionError (-32022), which marks a modern server
+    s, init = rpc(base, "initialize", {**INIT, "protocolVersion": "2026-07-28"}, headers={"MCP-Protocol-Version": "2026-07-28"})
+    assert s == 200 and init["result"]["protocolVersion"] == mcp.PROTOCOLS[0]
+
+
+@pytest.mark.parametrize("asked", ["2026-07-28", "1900-01-01", *mcp.PROTOCOLS])
+def test_every_negotiated_version_passes_the_header_gate(http, asked):
+    base, _ = http
+    _, init = rpc(base, "initialize", {**INIT, "protocolVersion": asked})
+    agreed = init["result"]["protocolVersion"]
+    s, tools = rpc(base, "tools/list", headers={"MCP-Protocol-Version": agreed})
+    assert s == 200 and tools["result"]["tools"]
+
+
 def test_mcp_over_http_end_to_end(http):
     base, app = http
     desk = {"Authorization": "Bearer desk-t0ken-for-tests-0123456789"}  # writes need a token
