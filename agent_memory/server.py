@@ -535,6 +535,10 @@ def make_handler(app: App):
                 self._json(400, {"error": "body is not JSON"})
                 return
             if path == "/mcp":
+                refused = mcp.unsupported_header(self.headers.get("MCP-Protocol-Version"), body)
+                if refused:
+                    self._json(400, refused)
+                    return
                 messages = body if isinstance(body, list) else [body]
                 replies = [r for r in (mcp.jsonrpc(app.memory, m, name, scopes, app.export_dir, verified) for m in messages if isinstance(m, dict)) if r]
                 if not replies:

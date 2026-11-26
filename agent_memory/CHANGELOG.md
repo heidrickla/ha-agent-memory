@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.2
+
+- The MCP server names the protocol revisions it implements in one list, newest first: 2025-11-25, 2025-06-18 and 2025-03-26. `initialize` answers the client's version when it is in that list and the newest otherwise; it no longer agrees to any version a client names, 2026-07-28 included. A POST to `/mcp` whose `MCP-Protocol-Version` header names a version outside the list is refused with 400 and the supported list, so a client that tries 2026-07-28 first falls back to `initialize`.
+
 ## 0.24.1
 
 - The unused-records rows give the type and age columns room, and a model address in a maintenance tile is cut with an ellipsis instead of overflowing.
