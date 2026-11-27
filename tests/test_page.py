@@ -72,7 +72,7 @@ HEALTH = {
 
 COUNTS = {
     "namespaces": {NS: {"status": {"active": 20, "candidate": 9}, "last": "2026-10-02T22:30:00+00:00"}, "global": {"status": {"active": 3}, "last": "2026-09-30T10:00:00+00:00"}},
-    "types": {"constraint": {"active": 12, "candidate": 2}, "session-summary": {"candidate": 7}, "architectural-decision": {"active": 11}},
+    "types": {"constraint": {"active": 12, "candidate": 2}, "session-summary": {"candidate": 7, "superseded": 3}, "architectural-decision": {"active": 11}},
     "hours": {"2026-10-02T22": 40, "2026-10-02T23": 12},
     "actions": {"search": 30, "bootstrap": 10, "store": 8, "get": 4, "session_close": 3, "update": 2, "forget": 1, "export": 1},
     "clients": {"claude-code": 48, "codex": 11},
@@ -95,6 +95,10 @@ def test_page_draws_every_card_from_live_shaped_data():
     assert "Overview" in out and "Browse records" in out and "Stored records" in out
     assert 'href="?view=browse&amp;status=candidate"' in out
     assert 'href="?view=browse&amp;kind=constraint"' in out
+    assert 'aria-label="active 23, candidate 9, superseded 3"' in out
+    assert 'title="active: 23"><b class="f-cyan"' in out
+    assert 'title="candidate: 9"><b class="f-warn"' in out
+    assert 'title="superseded: 3"><b class="f-unk"' in out
     assert "2 of 3 live" in out  # the model servers tile counts live servers
     assert "1 in flight" in out and "tier 0" in out
     assert "searches that found records" in out and "24 of 30" in out
@@ -147,8 +151,14 @@ def test_denied_calls_and_a_dead_encoder_are_flagged():
     assert "Memory service needs attention" in out
     assert "Needs attention" in out
     assert "connection refused" in out
+    assert 'class="v t-bad">Unavailable' in out
     healthy = {**HEALTH, "enrichment": {**HEALTH["enrichment"], "servers": [{**s, "live": True} for s in HEALTH["enrichment"]["servers"]]}}
     assert "Memory service operational" in page.render(data(health=healthy))
+
+
+def test_stale_vectors_use_attention_colour():
+    h = {**HEALTH, "embeddings": {**HEALTH["embeddings"], "current": 126}}
+    assert 'class="v t-warn">90%' in page.render(data(health=h))
 
 
 def test_values_are_escaped():
