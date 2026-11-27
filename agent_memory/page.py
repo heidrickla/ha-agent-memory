@@ -15,11 +15,9 @@ from typing import Any
 
 CSS = Path(__file__).with_name("page.css").read_text(encoding="utf-8")
 
-SERIES = ("s1", "s2", "s3", "s4")
-STATUS = (("active", "s1"), ("candidate", "warn"), ("superseded", "idle"))
-JOB = {"done": "ok", "failed": "bad", "queued": "warn", "running": "s1"}
-# A part's tone is a theme status (ok, warn, bad), "idle", or a series (s1 to s4) that names a thing, not a state.
-FILL = {"ok": "f-ok", "warn": "f-warn", "bad": "f-bad", "idle": "f-unk"}
+SERIES = ("cyan", "violet", "teal", "pink")
+STATUS = (("active", "cyan"), ("candidate", "warn"), ("superseded", "idle"))
+JOB = {"done": "ok", "failed": "bad", "queued": "warn", "running": "cyan"}
 BADGE = {"ok": "ok", "warn": "warn", "bad": "bad", "idle": "unk"}
 
 
@@ -76,13 +74,16 @@ def chip(cls: str, label: str, title: str = "") -> str:
     return f'<span class="badge {BADGE.get(cls, "")}" title="{esc(title or label)}">{dot(cls)}{esc(label)}</span>'
 
 
+def segments(parts: list[tuple[str, int, str]]) -> str:
+    return "".join(f'<span style="flex:{n}" title="{esc(name)}: {n}"><b class="f-{"unk" if tone == "idle" else tone}" style="width:100%"></b></span>' for name, n, tone in parts if n)
+
+
 def stacked(parts: list[tuple[str, int, str]]) -> str:
     """One segmented bar split by count, with a legend that names every part and its number."""
     if sum(n for _, n, _ in parts) == 0:
         return '<div class=seg title="none"><span></span></div><div class="legend inline"><span>none yet</span></div>'
-    segs = "".join(f'<span style="flex:{n}" title="{esc(name)}: {n}"><b class="{FILL.get(cls, "f-" + cls)}" style="width:100%"></b></span>' for name, n, cls in parts if n)
     legend = "".join(f"<span>{dot(cls)} {esc(name)} <b>{n}</b></span>" for name, n, cls in parts if n)
-    return f'<div class=seg>{segs}</div><div class="legend inline">{legend}</div>'
+    return f'<div class=seg>{segments(parts)}</div><div class="legend inline">{legend}</div>'
 
 
 def ring(part: int, whole: int, name: str) -> str:
@@ -149,6 +150,7 @@ def tiles(d: dict[str, Any]) -> str:
     vector_current = int(emb.get("current") or 0)
     coverage = f"{100 * vector_current / vector_total:.0f}%" if encoder == "available" and vector_total else "Off" if encoder == "off" else "Unavailable"
     coverage_note = f"{vector_current} of {vector_total} vectors current" if encoder == "available" and vector_total else "Search uses full text"
+    coverage_tone = "t-bad" if encoder == "unavailable" else "t-warn" if encoder == "available" and vector_current < vector_total else "t-info"
 
     def kpi(label: str, value: str, note: str, href: str = "", tone: str = "") -> str:
         inner = f'<h2><i></i>{esc(label)}</h2><div class="v {tone}">{esc(value)}</div><div class=l>{esc(note)}</div>'
@@ -160,7 +162,7 @@ def tiles(d: dict[str, Any]) -> str:
         '<section class=grid aria-label="Key metrics">'
         + kpi("Stored records", str(h.get("records", "—")), f"{h.get('namespaces', '—')} namespaces", browse_href())
         + kpi("Review candidates", str(h.get("candidates", "—")), "Awaiting agent review", browse_href(status="candidate"), "t-warn")
-        + kpi("Vector coverage", coverage, coverage_note, tone="t-info")
+        + kpi("Vector coverage", coverage, coverage_note, tone=coverage_tone)
         + kpi("Calls since start", str(h.get("requests", "—")), f"{h.get('denied', '—')} denied · uptime {span(int(h.get('uptime_s') or 0))}")
         + "</section>"
     )
@@ -180,7 +182,7 @@ def records_card(d: dict[str, Any]) -> str:
         )
     total = sum(totals.values())
     legend = "".join(f'<a href="{esc(browse_href(status=s))}">{dot(cls)} {s} <b>{totals[s]}</b></a>' for s, cls in STATUS if totals[s])
-    status_bar = "".join(f'<span style="flex:{totals[s]}"><b class="{FILL.get(cls, "f-" + cls)}" style="width:100%"></b></span>' for s, cls in STATUS if totals[s])
+    status_bar = segments([(s, totals[s], cls) for s, cls in STATUS])
     return card(
         "Record composition",
         f"<p class=card-sub>Stored records by status and type</p><div class=record-total>{totals['active']} <span>active records</span></div>"
@@ -313,7 +315,7 @@ def enrichment(d: dict[str, Any]) -> str:
     lines = []
     for s in e.get("servers") or []:
         tier = s.get("tier")
-        tier_chip = chip("s4" if tier == 0 else "idle", f"tier {tier}", "tier 0 is asked first; tier 1 only while tier 0 has no live server")
+        tier_chip = chip("pink" if tier == 0 else "idle", f"tier {tier}", "tier 0 is asked first; tier 1 only while tier 0 has no live server")
         lines.append(
             f"<div class=server>{dot('ok' if s.get('live') else 'bad', 'live' if s.get('live') else 'down')}{tier_chip}"
             f"<code title='{esc(s.get('url'))}'>{esc(s.get('url'))}</code><span class='small dim'>{s.get('in_flight', 0)} in flight</span></div>"
@@ -322,7 +324,7 @@ def enrichment(d: dict[str, Any]) -> str:
     job_parts = [(k, int(jobs.get(k, 0)), cls) for k, cls in JOB.items()] + [(k, int(v), "idle") for k, v in sorted(jobs.items()) if k not in JOB]
     oldest = f" · oldest queued {ago(e.get('oldest'), d['now'])}" if e.get("oldest") else ""
     return (
-        f"<p class=row>{chip('s4', str(e.get('model')), 'model')}{chip('idle', str(e.get('api')), 'API')}{chip('idle', str(e.get('prompt')), 'extraction prompt')}</p>"
+        f"<p class=row>{chip('pink', str(e.get('model')), 'model')}{chip('idle', str(e.get('api')), 'API')}{chip('idle', str(e.get('prompt')), 'extraction prompt')}</p>"
         f"<div class=list>{''.join(lines) or '<p class=empty>No servers listed.</p>'}</div>"
         f"<div style='margin-top:.6rem'>{stacked(job_parts)}</div>"
         f"<p class='small dim'>Jobs, all time. Since start: {e.get('processed', 0)} processed, {e.get('failed', 0)} failed, {e.get('queued', 0)} queued{oldest}.</p>"
@@ -338,7 +340,7 @@ def encoder(d: dict[str, Any]) -> str:
     err = f"<p class=small>{chip('bad', 'error')} {esc(e['error'])}</p>" if e.get("error") else ""
     return (
         f"<div class=split>{ring(int(e.get('current') or 0), int(e.get('records') or 0), 'vectors current')}"
-        f"<div class=list><span class=row>{chip(cls, str(status), 'encoder')}{chip('s4', str(e.get('model')), 'model')}</span>"
+        f"<div class=list><span class=row>{chip(cls, str(status), 'encoder')}{chip('pink', str(e.get('model')), 'model')}</span>"
         f"<span class='small dim'>snapshot <code>{esc(e.get('snapshot'))}</code> · {e.get('refused', 0)} refused by the secret screen</span></div></div>{err}"
     )
 
@@ -349,9 +351,9 @@ def maintenance_card(d: dict[str, Any]) -> str:
     sw = h.get("anchor_sweep") or {}
     if rv.get("at"):
         forgotten = sorted((rv.get("forgotten") or {}).items())
-        parts = [("kept", int(rv.get("kept") or 0), "s1")]
-        parts += [(f"forgotten, {k}", int(v), "s2" if i == 0 else "s4") for i, (k, v) in enumerate(forgotten)]
-        parts.append(("expired", int(rv.get("expired") or 0), "s3"))
+        parts = [("kept", int(rv.get("kept") or 0), "cyan")]
+        parts += [(f"forgotten, {k}", int(v), "violet" if i == 0 else "pink") for i, (k, v) in enumerate(forgotten)]
+        parts.append(("expired", int(rv.get("expired") or 0), "teal"))
         parts.append(("failed", int(rv.get("failed") or 0), "bad"))
         split = " ".join(chip("idle", f"{u} {n}") for u, n in (rv.get("servers") or {}).items())
         err = f" {chip('bad', 'error')} {esc(rv['error'])}" if rv.get("error") else ""
@@ -366,7 +368,7 @@ def maintenance_card(d: dict[str, Any]) -> str:
         checked, filed = sw.get("checked", 0), sw.get("filed", 0)
         sweep = (
             f"<p class='small dim' title='{esc(local(sw['at']))}'>Last sweep {ago(sw['at'], now)} against {sw.get('entities', 0)} entities.</p>"
-            f"<p class=row>{chip('s1', f'{checked} anchors checked')}{chip('warn' if missing else 'ok', f'{missing} missing')}{chip('idle', f'{filed} filed')}</p>"
+            f"<p class=row>{chip('cyan', f'{checked} anchors checked')}{chip('warn' if missing else 'ok', f'{missing} missing')}{chip('idle', f'{filed} filed')}</p>"
         )
     else:
         sweep = "<p class='small dim'>No sweep yet.</p>"
@@ -407,7 +409,7 @@ def connect_card(d: dict[str, Any]) -> str:
     if not c:
         return ""
     url = esc(c.get("url"))
-    by = {"generated token": "s3", "token": "s1", "address": "idle"}
+    by = {"generated token": "teal", "token": "cyan", "address": "idle"}
     rows = "".join(f"<div class=row>{chip(by.get(r['by'], 'idle'), esc(r['name']))}<span class='small dim'>{esc(r['by'])}</span></div>" for r in c.get("clients") or [])
     steps = (
         f"<p class=small>MCP endpoint <code>{url}</code></p>"

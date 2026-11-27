@@ -1,4 +1,4 @@
-/* airgap-theme 1.0.0
+/* airgap-theme 1.2.0
    The airgap console's look for every add-on: tokens, base styles, layout helpers, components
    and the animated background. Vendored byte-for-byte; `theme-sync check` asserts that. */
 
@@ -28,7 +28,8 @@
   --warn-deep:#d98a1c; --bad-deep:#c22b47;
   /* the same colors as channels, so components can mix their own alpha */
   --cyan-rgb:63,216,255; --teal-rgb:46,240,192; --amber-rgb:255,181,71; --red-rgb:255,77,106;
-  --violet-rgb:154,123,255; --line-rgb:90,200,255; --dim-rgb:127,147,168; --shade-rgb:0,0,0;
+  --violet-rgb:154,123,255; --blue-rgb:91,140,255; --pink-rgb:255,122,217; --lime-rgb:182,243,107;
+  --line-rgb:90,200,255; --dim-rgb:127,147,168; --shade-rgb:0,0,0;
   --sunken-a:.35; --hover-a:.035; --grid-a:.035;
   /* glow strength; the light palette turns it down */
   --glow:1;
@@ -44,7 +45,8 @@
   --blue:#2f5fd6; --pink:#c4369c; --lime:#5a8f10;
   --warn-deep:#e09a2c; --bad-deep:#e0566f;
   --cyan-rgb:0,134,186; --teal-rgb:0,150,118; --amber-rgb:184,110,0; --red-rgb:206,38,70;
-  --violet-rgb:104,76,214; --line-rgb:20,96,150; --dim-rgb:84,104,124; --shade-rgb:20,50,80;
+  --violet-rgb:104,76,214; --blue-rgb:47,95,214; --pink-rgb:196,54,156; --lime-rgb:90,143,16;
+  --line-rgb:20,96,150; --dim-rgb:84,104,124; --shade-rgb:20,50,80;
   --sunken-a:.05; --hover-a:.05; --grid-a:.06;
   --glow:.35;
   color-scheme:light;
@@ -57,12 +59,13 @@
   --accent:var(--cyan); --accent-rgb:var(--cyan-rgb);
   /* status */
   --ok:var(--teal); --ok-rgb:var(--teal-rgb);
-  --warn:var(--amber); --warn-rgb:var(--amber-rgb);
+  --attention:var(--amber); --attention-rgb:var(--amber-rgb);
+  --warn:var(--attention); --warn-rgb:var(--attention-rgb);
   --bad:var(--red); --bad-rgb:var(--red-rgb);
   --unknown:var(--dim); --unknown-rgb:var(--dim-rgb);
   /* bar fills by status */
   --fill-ok:linear-gradient(90deg,var(--cyan),var(--teal)); --fill-ok-glow:0 0 8px rgba(var(--cyan-rgb),calc(.5*var(--glow)));
-  --fill-warn:linear-gradient(90deg,var(--warn-deep),var(--amber)); --fill-warn-glow:0 0 8px rgba(var(--amber-rgb),calc(.45*var(--glow)));
+  --fill-warn:linear-gradient(90deg,var(--warn-deep),var(--attention)); --fill-warn-glow:0 0 8px rgba(var(--attention-rgb),calc(.45*var(--glow)));
   --fill-bad:linear-gradient(90deg,var(--bad-deep),var(--red)); --fill-bad-glow:0 0 8px rgba(var(--red-rgb),calc(.45*var(--glow)));
   --fill-unk:repeating-linear-gradient(45deg,rgba(var(--dim-rgb),.35) 0 4px,transparent 4px 8px);
 }
@@ -117,6 +120,7 @@ hr{border:0;border-top:1px solid var(--line);margin:var(--sp-4) 0}
 .grid{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:var(--sp-4)}
 .grid>*{grid-column:span 12;min-width:0}
 .grid>.s3{grid-column:span 3}.grid>.s4{grid-column:span 4}.grid>.s5{grid-column:span 5}.grid>.s6{grid-column:span 6}.grid>.s7{grid-column:span 7}.grid>.s8{grid-column:span 8}.grid>.s9{grid-column:span 9}
+.grid>.s12{grid-column:1/-1}
 .grid-auto{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(260px,100%),1fr));gap:var(--sp-3)}
 .foot{font:var(--fs-sm) var(--mono);color:var(--faint);margin-top:var(--sp-4);text-align:center;letter-spacing:.08em}
 @media (max-width:1100px){.grid>.s3{grid-column:span 6}.grid>.s4,.grid>.s5,.grid>.s6,.grid>.s7,.grid>.s8,.grid>.s9{grid-column:span 12}}
@@ -132,6 +136,11 @@ hr{border:0;border-top:1px solid var(--line);margin:var(--sp-4) 0}
 .card>h2,.card-title{margin:0 0 var(--sp-3);font:600 var(--fs-sm) var(--mono);letter-spacing:.2em;text-transform:uppercase;color:var(--dim);display:flex;align-items:center;gap:var(--sp-2)}
 .card>h2>i,.card-title>i{flex:none;width:6px;height:6px;border-radius:50%;background:var(--cyan);box-shadow:0 0 8px rgba(var(--cyan-rgb),var(--glow))}
 .card>h2 .r,.card-title .r{margin-left:auto;color:var(--faint);letter-spacing:.08em;text-transform:none;text-align:right}
+[data-order-key]>[data-card].pressing{transition:box-shadow .45s ease,border-color .45s ease;border-color:var(--line2);box-shadow:0 0 0 1px var(--cyan),0 0 26px rgba(var(--cyan-rgb),.28);-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+body.cards-dragging>[data-card].dragging{z-index:60;pointer-events:none;opacity:.94;transform:scale(1.015);border-color:var(--cyan);box-shadow:0 22px 60px rgba(var(--shade-rgb),.6),0 0 0 1px var(--cyan),0 0 34px rgba(var(--cyan-rgb),.32)}
+[data-order-key]>.card-ph{background:rgba(var(--cyan-rgb),.035);border:1px dashed var(--line2);backdrop-filter:none;box-shadow:inset 0 0 30px rgba(var(--cyan-rgb),.06)}
+[data-order-key]>.card-ph::after{display:none}
+body.cards-dragging,body.cards-dragging *{cursor:grabbing!important;-webkit-user-select:none!important;user-select:none!important}
 a.card,.card.link{display:block;color:inherit;text-decoration:none;cursor:pointer}
 a.card:hover,.card.link:hover{border-color:var(--line2)}
 .page-title{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap}
@@ -161,16 +170,28 @@ a.card:hover,.card.link:hover{border-color:var(--line2)}
 .kv>b{font:400 var(--fs-md) var(--mono);color:var(--text);min-width:0;overflow-wrap:anywhere}
 
 /* ---------- bar: plain, segmented, with pace tick ---------- */
-.bar{position:relative;height:6px;border-radius:3px;background:var(--track);margin:6px 0 5px}
+.bar,.seg>span{position:relative;height:6px;border-radius:var(--r-pill);background:var(--track)}
+.bar{margin:6px 0 5px}
 .bar.thin{height:3px;margin-top:var(--sp-3)}
-.bar>b,.seg>span>b{position:absolute;inset:0 auto 0 0;border-radius:inherit}
-.bar>b,.seg>span>b,.f-ok,.f-warn,.f-bad,.f-unk{background:var(--fill,var(--fill-ok));box-shadow:var(--fill-glow,var(--fill-ok-glow))}
+/* A bounded fill can round itself while its shadow paints outside the track. */
+.bar>b,.seg>span>b{position:absolute;inset:0 auto 0 0;max-width:100%;border-radius:inherit}
+.bar>b,.seg>span>b,[class^="f-"],[class*=" f-"]{
+  --palette-fill:linear-gradient(90deg,color-mix(in srgb,var(--fill-color) 68%,var(--bg)),var(--fill-color));
+  --palette-glow:0 0 8px rgba(var(--fill-rgb),calc(.5*var(--glow)));
+  background:var(--fill,var(--palette-fill,var(--fill-ok)));
+  box-shadow:var(--fill-glow,var(--palette-glow,var(--fill-ok-glow)));
+}
 .bar>.tick{position:absolute;top:-4px;bottom:-4px;width:2px;margin-left:-1px;background:var(--text);border-radius:1px;box-shadow:0 0 6px rgba(var(--dim-rgb),.6)}
 .seg{display:flex;gap:3px;margin-top:var(--sp-3)}
-.seg>span{flex:1;position:relative;height:6px;border-radius:3px;background:var(--track);overflow:hidden}
-.f-ok{--fill:var(--fill-ok);--fill-glow:var(--fill-ok-glow)}
-.f-warn{--fill:var(--fill-warn);--fill-glow:var(--fill-warn-glow)}
-.f-bad{--fill:var(--fill-bad);--fill-glow:var(--fill-bad-glow)}
+.seg>span{flex:1;min-width:0}
+.f-cyan,.f-ok{--fill:var(--fill-ok);--fill-glow:var(--fill-ok-glow)}
+.f-amber,.f-warn{--fill:var(--fill-warn);--fill-glow:var(--fill-warn-glow)}
+.f-red,.f-bad{--fill:var(--fill-bad);--fill-glow:var(--fill-bad-glow)}
+.f-teal{--fill-color:var(--teal);--fill-rgb:var(--teal-rgb)}
+.f-violet{--fill-color:var(--violet);--fill-rgb:var(--violet-rgb)}
+.f-blue{--fill-color:var(--blue);--fill-rgb:var(--blue-rgb)}
+.f-pink{--fill-color:var(--pink);--fill-rgb:var(--pink-rgb)}
+.f-lime{--fill-color:var(--lime);--fill-rgb:var(--lime-rgb)}
 .f-unk{--fill:var(--fill-unk);--fill-glow:none}
 .bar-head{display:flex;justify-content:space-between;gap:var(--sp-2);font:var(--fs-md) var(--mono);color:var(--dim)}
 .bar-head b{color:var(--text);font-weight:600;font-variant-numeric:tabular-nums}
@@ -243,6 +264,8 @@ button.primary,.btn.primary,button.on,.btn.on{color:var(--on-accent);background:
 button.ghost,.btn.ghost{color:var(--dim);border-color:var(--line);background:transparent}
 button.ghost:hover,.btn.ghost:hover{color:var(--text);border-color:var(--line2)}
 button.ok,.btn.ok{color:var(--ok);border-color:rgba(var(--ok-rgb),.45);background:rgba(var(--ok-rgb),.08)}
+button.warn,.btn.warn{color:var(--attention);border-color:rgba(var(--attention-rgb),.45);background:rgba(var(--attention-rgb),.08)}
+button.warn:hover,.btn.warn:hover{background:rgba(var(--attention-rgb),.16);box-shadow:0 0 14px rgba(var(--attention-rgb),calc(.25*var(--glow)))}
 button.danger,.btn.danger{color:var(--bad);border-color:rgba(var(--bad-rgb),.4);background:rgba(var(--bad-rgb),.07)}
 button.danger:hover,.btn.danger:hover{background:rgba(var(--bad-rgb),.16);box-shadow:0 0 14px rgba(var(--bad-rgb),calc(.25*var(--glow)))}
 button:disabled,.btn[aria-disabled="true"]{opacity:.4;cursor:not-allowed;box-shadow:none}

@@ -12,15 +12,10 @@
 .record-total { font: 600 26px var(--mono); }
 .record-total span { color: var(--dim); font: 400 var(--fs-md) var(--sans); }
 .seg { margin: var(--sp-3) 0 var(--sp-2); }
-.seg > span > b { box-shadow: none; }
-.f-s1 { --fill: var(--cyan); --fill-glow: none; }
-.f-s2 { --fill: var(--violet); --fill-glow: none; }
-.f-s3 { --fill: var(--teal); --fill-glow: none; }
-.f-s4 { --fill: var(--pink); --fill-glow: none; }
-.dot.s1 { background: var(--cyan); }
-.dot.s2 { background: var(--violet); }
-.dot.s3 { background: var(--teal); }
-.dot.s4 { background: var(--pink); }
+.dot.cyan { background: var(--cyan); }
+.dot.violet { background: var(--violet); }
+.dot.teal { background: var(--teal); }
+.dot.pink { background: var(--pink); }
 .legend.inline { margin-bottom: var(--sp-3); }
 .legend.inline > span, .legend.inline > a { display: inline-flex; align-items: center; gap: 6px; min-height: 28px; color: var(--dim); }
 .legend b { color: var(--text); }
