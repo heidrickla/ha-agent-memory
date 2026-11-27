@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.4
+
+- The image builds on Home Assistant's base 3.24 (Alpine 3.24: Python 3.14, SQLite 3.53 with FTS5), pinned by its index digest, in place of base 3.21 (Python 3.12). The tests run on Python 3.14 to match.
+
 ## 0.24.3
 
 - Record and activity bars use Airgap Theme 1.2.0 for rounded, glowing fills. Candidate records use amber, and superseded records use hatching.

@@ -1,6 +1,6 @@
 # The base image is multi-architecture; the build's platform picks amd64 or aarch64.
-# Alpine 3.21 carries the python3 (3.12, with SQLite FTS5) the tests run on.
-FROM ghcr.io/home-assistant/base:3.21
+# Alpine 3.24 carries the python3 (3.14, with SQLite FTS5) the tests run on. Tag and index digest pinned.
+FROM ghcr.io/home-assistant/base:3.24@sha256:5021aac8a4b7f2a1397e23a9749dfe9f736463ffa471df6b200216c68d530fe6
 
 SHELL ["/bin/ash", "-o", "pipefail", "-c"]
 
