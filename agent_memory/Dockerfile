@@ -4,10 +4,8 @@ FROM ghcr.io/home-assistant/base:3.24@sha256:5021aac8a4b7f2a1397e23a9749dfe9f736
 
 SHELL ["/bin/ash", "-o", "pipefail", "-c"]
 
-# The server is the Python standard library; nothing is pip-installed. The base tag fixes the
-# Alpine branch; an exact apk pin breaks the rebuild once Alpine replaces that version within it.
-# hadolint ignore=DL3018
-RUN apk add --no-cache python3 ca-certificates \
+# Update the apk pins against the base image's Alpine branch for both supported architectures.
+RUN apk add --no-cache python3=3.14.10-r2 ca-certificates=20261020-r0 \
  && python3 -c "import http.server, sqlite3, ssl, urllib.request; sqlite3.connect(':memory:').execute('create virtual table t using fts5(x)'); print('python ok')"
 
 WORKDIR /opt/agent_memory
