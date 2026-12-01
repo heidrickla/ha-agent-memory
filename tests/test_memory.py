@@ -16,7 +16,7 @@ import filters
 import mcp
 import namespaces as ns
 import server as srv
-from store import SCHEMA_VERSION, Store
+from store import SCHEMA_VERSION, BadRef, Store
 
 OPTIONS = {
     "summary_candidates": True,  # these suites cover the kept-summary path
@@ -660,9 +660,11 @@ def test_a_short_id_grows_until_no_other_live_record_shares_it(memory, store):
     c = store.store(rec(id="bbbbbbbb-1111-4000-8000-000000000001", title="Third"), "desk")["id"]
     assert store.short_id(c) == "bbbbbbbb"
     assert store.short_id(a) == a and store.short_id(b) == b, "the ids differ only in their last character"
-    assert store.resolve("aaaaaaaa") is None, "an ambiguous prefix names nothing"
+    with pytest.raises(BadRef, match=f"{a}.*{b}"):
+        store.resolve("aaaaaaaa")
     assert store.resolve("bbbbbbbb") == c and store.resolve(c) == c
-    assert store.resolve("bbbbbbb") is None, "under 8 characters is no short id"
+    with pytest.raises(BadRef, match="at least 8"):
+        store.resolve("bbbbbbb")
     assert store.resolve("bbbbbbbb%") is None and store.resolve("bbbb_bbb") is None, "no pattern characters"
     store.forget(b, "desk")
     assert store.resolve("aaaaaaaa") == a and store.short_id(a) == "aaaaaaaa", "a forgotten record no longer competes"
@@ -731,3 +733,53 @@ def test_the_last_anchor_sweep_survives_a_restart(store):
     assert {k: v for k, v in later.items() if k != "at"} == result and later["at"][:15] == first.last_sweep["at"][:15]
     assert mcp.Memory(Store(store.path), OPTIONS).sweep_state()["at"], "a new process reads it back"
     assert mcp.Memory(Store(store.path + "-empty"), OPTIONS).sweep_state() == {"at": None}
+
+
+# ------------------------------------------------------------------ every id tool takes the short ids memory_get takes
+
+
+def _two_with_shared_prefix(store):
+    a = store.store(rec(id="aaaaaaaa-0000-4000-8000-000000000001"), "desk")["id"]
+    b = store.store(rec(id="aaaaaaaa-0000-4000-8000-000000000002", title="Another"), "desk")["id"]
+    c = store.store(rec(id="bbbbbbbb-1111-4000-8000-000000000001", title="Third"), "desk")["id"]
+    return a, b, c
+
+
+def test_forget_takes_a_unique_eight_character_prefix(memory, store):
+    _, _, c = _two_with_shared_prefix(store)
+    assert memory.forget("bbbbbbbb", "desk")["forgotten"] == c
+    assert store.get(c) is None and store.get(c, include_deleted=True)["status"] == "deleted"
+
+
+def test_forget_refuses_an_ambiguous_prefix_and_names_the_ids(memory, store):
+    a, b, _ = _two_with_shared_prefix(store)
+    with pytest.raises(mcp.ToolError) as err:
+        memory.forget("aaaaaaaa", "desk")
+    assert a in str(err.value) and b in str(err.value)
+    assert store.get(a) and store.get(b), "nothing changed"
+
+
+def test_forget_refuses_a_seven_character_prefix(memory, store):
+    _, _, c = _two_with_shared_prefix(store)
+    with pytest.raises(mcp.ToolError, match="at least 8"):
+        memory.forget("bbbbbbb", "desk")
+    assert store.get(c)
+
+
+def test_forget_of_an_unknown_id_says_no_record(memory, store):
+    with pytest.raises(mcp.ToolError, match="no record cccccccc"):
+        memory.forget("cccccccc", "desk")
+
+
+def test_update_corroborate_and_anchor_report_take_a_prefix(memory, store):
+    _, _, c = _two_with_shared_prefix(store)
+    rev = store.get(c)["revision"]
+    assert memory.update("bbbbbbbb", {"title": "Renamed"}, "desk", rev)["updated"]["id"] == c
+    assert memory.corroborate("bbbbbbbb", "seen again", "corroborates", "desk", "", "")["corroborates"]["id"] == c
+    with pytest.raises(mcp.ToolError, match="at least 8"):
+        memory.update("bbbbbbb", {"title": "X"}, "desk", rev)
+    with pytest.raises(mcp.ToolError):
+        memory.corroborate("aaaaaaaa", "q", "corroborates", "desk", "", "")
+    store.update(c, {"anchors": ["path:README.md"]}, "desk", store.get(c)["revision"])
+    got = mcp.call_tool(memory, "memory_anchor_report", {"id": "bbbbbbbb", "anchor": "path:README.md", "state": "ok"}, "desk", "", False, lambda d: 0)
+    assert got["record_id"] == c

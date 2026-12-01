@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.25.0
+
+- Every tool that takes a record id (`memory_forget`, `memory_update`, `memory_corroborate`, `memory_anchor_report`, and `memory_get` and the timeline's `after`) resolves it through one function, `Store.resolve`: a full id, or the short id bootstrap and search print, which is a prefix of at least 8 characters that one live record has. A shorter prefix is refused, and an ambiguous one is refused with the ids it matches; nothing changes in either case. `memory_get` lists such an id in `missing` and gives the reason under `refused`. Before, only `memory_get` took short ids, so a forget by the printed id failed with "no record".
+
 ## 0.24.4
 
 - The image builds on Home Assistant's base 3.24 (Alpine 3.24: Python 3.14, SQLite 3.53 with FTS5), pinned by its index digest, in place of base 3.21 (Python 3.12). The tests run on Python 3.14 to match.

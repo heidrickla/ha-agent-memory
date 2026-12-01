@@ -73,6 +73,7 @@ ANCHOR_STATES = ("ok", "missing", "unavailable")
 ANCHOR_QUOTE = re.compile(r"anchor (.+) (?:no longer resolves|resolves again)")
 # A record id as uuid4 writes it, or a prefix of one: what `resolve` takes in place of a full id.
 SHORT_REF = re.compile(r"^[0-9a-f][0-9a-f-]{7,35}$")
+ID_CHARS = re.compile(r"^[0-9a-f][0-9a-f-]{0,35}$")
 SHORT_WIDTH = 8
 USE_KINDS = ("returned", "fetched")
 SCHEMA = """
@@ -317,6 +318,11 @@ def jaccard(a: frozenset, b: frozenset) -> float:
 
 class Rejected(ValueError):
     """A write refused by a rule; the message says which and is safe to return."""
+
+
+class BadRef(ValueError):
+    """A record reference that names no single record: too short a prefix, or one several records share.
+    The message says which and is safe to return."""
 
 
 class Refused(Rejected):
@@ -1289,16 +1295,23 @@ class Store:
         return {"total": total, "page": page, "page_size": size, "records": records}
 
     def resolve(self, ref: str) -> str | None:
-        """The id of the record `ref` names: its full id, or a prefix of at least 8 characters that
-        exactly one live record has, as bootstrap prints them. None when unknown or ambiguous."""
+        """The one function that turns a caller's record reference into an id: a full id, or a prefix
+        of at least 8 characters that exactly one live record has, as bootstrap prints them. None when
+        nothing matches. Raises BadRef for a shorter prefix, and for an ambiguous one with the ids it
+        matches, so no caller acts on a guess."""
         ref = str(ref).strip()
         with self.lock:
             if self.db.execute("select 1 from memories where id=?", (ref,)).fetchone():
                 return ref
-            if not SHORT_REF.fullmatch(ref):
+            if not ID_CHARS.fullmatch(ref):
                 return None
-            rows = self.db.execute("select id from memories where substr(id, 1, ?)=? and deleted_at is null limit 2", (len(ref), ref)).fetchall()
-        return rows[0]["id"] if len(rows) == 1 else None
+            if len(ref) < SHORT_WIDTH:
+                raise BadRef(f"{ref} is too short: give at least {SHORT_WIDTH} characters of the id, or the whole id")
+            rows = self.db.execute("select id from memories where substr(id, 1, ?)=? and deleted_at is null order by id limit 6", (len(ref), ref)).fetchall()
+        if len(rows) > 1:
+            more = ", and more" if len(rows) > 5 else ""
+            raise BadRef(f"{ref} matches several records, give more of the id: {', '.join(r['id'] for r in rows[:5])}{more}")
+        return rows[0]["id"] if rows else None
 
     def short_id(self, rid: str) -> str:
         """The shortest prefix of `rid`, from 8 characters, that no other live record shares; the

@@ -17,9 +17,9 @@ from collections.abc import Callable
 import embed
 from filters import DO_NOT_STORE, redact, screen
 from namespaces import MAX_NAMESPACE, canonicalizer, is_repository, normalize_remote, scopes_for, valid_namespace
-from store import TYPES, UPDATABLE, Conflict, Duplicate, Refused, Rejected, Store, now_iso, tokens
+from store import TYPES, UPDATABLE, BadRef, Conflict, Duplicate, Refused, Rejected, Store, now_iso, tokens
 
-VERSION = "0.24.4"  # the add-on version; config.yaml and pyproject.toml carry the same, checked by a test
+VERSION = "0.25.0"  # the add-on version; config.yaml and pyproject.toml carry the same, checked by a test
 # The MCP revisions this server implements, newest first. Both places that name a version read it: the
 # initialize answer (`negotiate`) and the MCP-Protocol-Version header gate (`unsupported_header`). 2025-03-26
 # is here because the POST route takes JSON-RPC batches; 2025-11-25 because a request with Origin is refused.
@@ -276,9 +276,28 @@ class Memory:
         cands = self.store.question_candidates(self.scopes(namespace, topics), min_asked=max(1, int(min_asked)), limit=max(1, min(int(limit), 50)))
         return {"candidates": cands, "note": "Derived from what sessions actually asked and how badly it came back; not a list of records."}
 
+    def rid(self, ref: object) -> str:
+        """The id a caller's reference names, through `Store.resolve`: every tool that takes a record id
+        comes here, so they all accept the short ids bootstrap prints and refuse the same ones."""
+        try:
+            rid = self.store.resolve(str(ref))
+        except BadRef as err:
+            raise ToolError(str(err)) from err
+        if rid is None:
+            raise ToolError(f"no record {ref}")
+        return rid
+
     def get(self, ids: list[str]) -> dict:
-        """Each id is a full id or a short one as bootstrap prints it (`Store.resolve`)."""
-        resolved = {str(i): self.store.resolve(str(i)) for i in ids}
+        """Each id is a full id or a short one as bootstrap prints it (`Store.resolve`). One that names no
+        single record is listed in `missing`, with the reason under `refused` when there is one."""
+        resolved: dict[str, str | None] = {}
+        refused: dict[str, str] = {}
+        for i in ids:
+            try:
+                resolved[str(i)] = self.store.resolve(str(i))
+            except BadRef as err:
+                resolved[str(i)] = None
+                refused[str(i)] = str(err)
         wanted = dict.fromkeys(rid for i in ids[:20] if (rid := resolved[str(i)]))
         recs = [r for r in (self.store.get(rid) for rid in wanted) if r]
         packed, truncated, used = self._pack(
@@ -313,7 +332,7 @@ class Memory:
         )
         self.store.note_use([r["id"] for r in packed], "fetched")
         missing = [i for i in ids if not (rid := resolved[str(i)]) or not self.store.get(rid)]
-        return {"records": packed, "missing": missing, "approx_tokens": used, "truncated": truncated, "note": NOTE}
+        return {"records": packed, "missing": missing, **({"refused": refused} if refused else {}), "approx_tokens": used, "truncated": truncated, "note": NOTE}
 
     def timeline(self, namespace: str, limit: int = 20, status: str | None = None, after: str | None = None) -> dict:
         """`status` narrows the list: the token budget shows about nine records, so without it the
@@ -324,9 +343,10 @@ class Memory:
             raise ToolError(f"status must be one of {', '.join(TIMELINE_STATUSES)}")
         mark = None
         if after:
-            mark = self.store.resolve(after)
-            if mark is None:
-                raise ToolError("after must be the id a previous memory_timeline returned as next")
+            try:
+                mark = self.rid(after)
+            except ToolError as err:
+                raise ToolError("after must be the id a previous memory_timeline returned as next") from err
         cap = max(1, min(int(limit), 100))
         rows = self.store.timeline(namespace, limit=cap + 1, statuses=(status,) if status else (), after=mark)
         packed, truncated, used = self._pack([self._snippet(r, 100) for r in rows[:cap]], BUDGETS["search"], ("id", "type", "title", "snippet", "status", "revision", "missing_anchors", "updated_at"))
@@ -429,6 +449,7 @@ class Memory:
         unknown = sorted(set(changes) - set(UPDATABLE))
         if unknown:
             raise ToolError(f"cannot change {', '.join(unknown)}; changeable: {', '.join(UPDATABLE)}")
+        rid = self.rid(rid)
         try:
             rec = self.store.update(rid, changes, client, revision)
         except Conflict as err:
@@ -449,6 +470,7 @@ class Memory:
         # (`Store.corroborate`): "here is the line that proves it" is how a credential reaches a record.
         if stance not in ("corroborates", "contradicts"):
             raise ToolError("stance must be corroborates or contradicts")
+        rid = self.rid(rid)
         try:
             rec = self.store.corroborate(rid, quote, stance, client, agent, source_session)
         except Refused as err:
@@ -462,6 +484,7 @@ class Memory:
         }
 
     def forget(self, rid: str, client: str) -> dict:
+        rid = self.rid(rid)
         if not self.store.forget(rid, client):
             raise ToolError(f"no record {rid}")
         return {"forgotten": rid, "recoverable_days": int(self.o.get("retention_deleted_days") or 30)}
@@ -712,7 +735,13 @@ TOOLS = [
         ["id", "quote"],
         "write",
     ),
-    ("memory_forget", "Soft-delete a record; recoverable for the retention period.", {"id": {"type": "string"}}, ["id"], "delete"),
+    (
+        "memory_forget",
+        "Soft-delete a record; recoverable for the retention period. The id is the full id or the short id bootstrap prints (at least 8 characters).",
+        {"id": {"type": "string"}},
+        ["id"],
+        "delete",
+    ),
     (
         "memory_session_close",
         "Close a session: with notes and a model server configured, queue extraction of candidate memories; the summary is kept as a candidate only when the add-on's summary_candidates option is on. Notes carrying the do-not-store marker are refused. A replay with the same op_id returns the first result.",
@@ -815,7 +844,7 @@ def call_tool(mem: Memory, name: str, args: dict, client: str, export_dir: str, 
     if name == "memory_anchors":
         return {"anchors": mem.store.anchors(str(args["kind"]))}
     if name == "memory_anchor_report":
-        return mem.store.report_anchor(args["id"], args["anchor"], args["state"], client)
+        return mem.store.report_anchor(mem.rid(args["id"]), args["anchor"], args["state"], client)
     if name == "memory_anchor_sweep":
         return mem.anchor_sweep(client)
     raise ToolError(f"unknown tool {name}")
