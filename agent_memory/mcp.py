@@ -19,7 +19,7 @@ from filters import DO_NOT_STORE, redact, screen
 from namespaces import MAX_NAMESPACE, canonicalizer, is_repository, normalize_remote, scopes_for, valid_namespace
 from store import TYPES, UPDATABLE, BadRef, Conflict, Duplicate, Refused, Rejected, Store, now_iso, tokens
 
-VERSION = "0.25.0"  # the add-on version; config.yaml and pyproject.toml carry the same, checked by a test
+VERSION = "0.25.1"  # the add-on version; config.yaml and pyproject.toml carry the same, checked by a test
 # The MCP revisions this server implements, newest first. Both places that name a version read it: the
 # initialize answer (`negotiate`) and the MCP-Protocol-Version header gate (`unsupported_header`). 2025-03-26
 # is here because the POST route takes JSON-RPC batches; 2025-11-25 because a request with Origin is refused.
@@ -46,8 +46,13 @@ DIRECT_FIELDS = (
     "anchors",
     "sensitivity",
 )
+# Every tool's namespace argument: `Memory.ns` reads it.
+NAMESPACE_PROPERTY = {
+    "type": "string",
+    "description": "A namespace (gitea/<owner>/<repo>, github/<owner>/<repo>, global, projects/<name>, ...) or a repository name, bare or as repo/<name>, that one stored namespace ends with",
+}
 CANDIDATE_PROPERTIES = {
-    "namespace": {"type": "string"},
+    "namespace": NAMESPACE_PROPERTY,
     "title": {"type": "string"},
     "content": {"type": "string"},
     "type": {"type": "string", "enum": list(TYPES)},
@@ -62,8 +67,6 @@ OP_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{7,63}$")
 NOTES_LIMIT = 12000
 TOPIC_RE = re.compile(r"[\w.-]{1,40}")
 MAX_TOPICS = 8
-# Tool arguments that name a namespace; `call_tool` puts each in canonical form before any tool runs.
-NAMESPACE_ARGS = ("namespace", "repository")
 
 
 class ToolError(Exception):
@@ -120,12 +123,34 @@ class Memory:
             raise ToolError(f"topics: at most {MAX_TOPICS}, each 1-40 letters, digits, '.', '_' or '-'")
         return scopes_for(namespace, self.project_links, topics)
 
-    def reach(self, namespace: str, scopes: list[str]) -> list[str]:
+    def ns(self, ref: object) -> str:
+        """The namespace a caller's reference names. Every tool argument that names a namespace comes here
+        (`call_tool`), as every record id goes through `rid`. A namespace in any case is made canonical; a
+        name, bare or as `repo/<name>`, is the one stored namespace whose last segment it is. A reference
+        that names none is refused with the stored namespaces, one that names several with those."""
+        held = [n["namespace"] for n in self.store.namespaces()]
+        if not isinstance(ref, str):
+            raise ToolError("namespace must be a string", {"namespaces": held})
+        given = ref.strip()
+        ns = self.canonical(given)
+        if valid_namespace(ns):
+            return ns
+        name = given.removeprefix("repo/").lower()
+        matches = [n for n in held if "/" in n and n.rsplit("/", 1)[1] == name] if name else []
+        if len(matches) == 1:
+            return matches[0]
+        if matches:
+            raise ToolError(f"namespace {given!r} matches {len(matches)} stored namespaces; pass one of candidates", {"candidates": matches})
+        what = f"namespace {given[:MAX_NAMESPACE]!r} is not a namespace nor the name of a stored one" if given else "namespace is required"
+        raise ToolError(f"{what}; pass global, github/<owner>/<repo>, gitea/<owner>/<repo>, projects/<name>, topics/<name>, local/<name>, or a name from namespaces", {"namespaces": held})
+
+    def reach(self, namespace: str, scopes: list[str], everywhere: bool = False) -> list[str]:
         """For a hub, every other repository namespace holding records: sessions there work on
-        other repositories, and what they learn is filed under the repository it concerns."""
-        if namespace not in self.hubs:
+        other repositories, and what they learn is filed under the repository it concerns.
+        `everywhere`: every other namespace holding records, for a search that named none."""
+        if not everywhere and namespace not in self.hubs:
             return []
-        return [n["namespace"] for n in self.store.namespaces() if is_repository(n["namespace"]) and n["namespace"] not in scopes]
+        return [n["namespace"] for n in self.store.namespaces() if (everywhere or is_repository(n["namespace"])) and n["namespace"] not in scopes]
 
     def _pack(self, items: list[dict], budget: int, fields: tuple[str, ...]) -> tuple[list[dict], bool, int]:
         out, used, truncated = [], 0, False
@@ -201,7 +226,7 @@ class Memory:
 
     def search(
         self,
-        namespace: str,
+        namespace: str | None,
         query: str,
         topics: list[str] | None = None,
         limit: int = 12,
@@ -215,9 +240,12 @@ class Memory:
         """`recall` marks a lookup a hook made from a prompt: not a question anyone asked, so it is
         not recorded as demand. `min_cosine` keeps hits at least that similar, and none under
         full-text ranking, which has no cosine. `exclude` drops hits whose id starts with an entry
-        of 8 or more characters: what the caller has already shown."""
+        of 8 or more characters: what the caller has already shown. No namespace searches global's
+        scopes and reaches every other namespace, as a hub reaches the repositories."""
+        everywhere = namespace is None
+        namespace = "global" if namespace is None else namespace
         scopes = self.scopes(namespace, topics)
-        reach = self.reach(namespace, scopes)
+        reach = self.reach(namespace, scopes, everywhere)
         statuses = ("active", "candidate") if include_candidates else ("active",)
         limit = max(1, min(int(limit), 50))
         skip = tuple(dict.fromkeys(e for e in (str(x).strip() for x in (exclude or [])[:200]) if len(e) >= 8))
@@ -237,7 +265,7 @@ class Memory:
             [self._snippet(h) for h in hits], BUDGETS["search"], ("id", "namespace", "type", "title", "snippet", "confidence", "status", "revision", "missing_anchors", "cosine", "why")
         )
         self.store.note_use([h["id"] for h in packed], "returned")
-        return {"query": query, "scopes": scopes, "reach": reach, "ranking": ranking, "hits": packed, "approx_tokens": used, "truncated": truncated, "note": NOTE}
+        return {"namespace": namespace, "query": query, "scopes": scopes, "reach": reach, "ranking": ranking, "hits": packed, "approx_tokens": used, "truncated": truncated, "note": NOTE}
 
     def answer(self, namespace: str, question: str) -> dict:
         """A standing answer, read from the database. Never retrieves, never calls a model.
@@ -440,9 +468,8 @@ class Memory:
         return self.last_sweep or {"at": None}
 
     def update(self, rid: str, changes: dict, client: str, revision: object = None) -> dict:
-        """Apply `changes` at the revision the caller read. A mismatch returns the current record."""
-        if revision is None:
-            raise ToolError("revision is required: pass the revision memory_get, memory_search or memory_timeline returned")
+        """Apply `changes` at the revision the caller read. No revision, or a stale one, changes nothing and
+        returns the current record and revision (`_stale`), so one retry with them succeeds."""
         # A client holding a tool list from before `revision` existed sends it as a string.
         if isinstance(revision, str) and revision.strip().isdigit():
             revision = int(revision.strip())
@@ -450,16 +477,27 @@ class Memory:
         if unknown:
             raise ToolError(f"cannot change {', '.join(unknown)}; changeable: {', '.join(UPDATABLE)}")
         rid = self.rid(rid)
+        if revision is None:
+            cur = self.store.get(rid)
+            if cur is None:
+                raise ToolError(f"no record {rid}")
+            raise self._stale("revision is required", cur)
         try:
             rec = self.store.update(rid, changes, client, revision)
         except Conflict as err:
-            cur = err.current
-            raise ToolError(str(err), {"revision": cur["revision"], "current": self._current(cur)}, status=409) from err
+            raise self._stale(str(err), err.current) from err
         except Rejected as err:
             raise ToolError(f"not updated: {err}") from err
         if rec is None:
             raise ToolError(f"no record {rid}")
         return {"updated": {k: rec[k] for k in ("id", "type", "title", "status", "updated_at", "revision")}}
+
+    @classmethod
+    def _stale(cls, why: str, rec: dict) -> ToolError:
+        """An update that did not name the record's current revision: the revision and record to retry with."""
+        return ToolError(
+            f"{why}; nothing changed: retry at revision {rec['revision']} if the change still holds against current", {"revision": rec["revision"], "current": cls._current(rec)}, status=409
+        )
 
     @staticmethod
     def _current(rec: dict) -> dict:
@@ -621,22 +659,22 @@ TOOLS = [
     (
         "memory_bootstrap",
         "Small project index: titles of the constraints, decisions, open work and latest active records for a namespace, each under a short id that memory_get takes; the whole response is within 500 tokens, and left_out counts records that did not fit. Call first.",
-        {"namespace": {"type": "string"}, "topics": {"type": "array", "items": {"type": "string"}}},
+        {"namespace": NAMESPACE_PROPERTY, "topics": {"type": "array", "items": {"type": "string"}}},
         ["namespace"],
         "read",
     ),
     (
         "memory_search",
-        "Ranked titles and snippets with ids for a query in the namespace's scopes; full records come from memory_get. Ranked by full-text fused with embedding similarity when the encoder answers, else full-text alone; `ranking` says which.",
+        "Ranked titles and snippets with ids for a query in the namespace's scopes, or in every namespace when none is given; full records come from memory_get. Ranked by full-text fused with embedding similarity when the encoder answers, else full-text alone; `ranking` says which.",
         {
-            "namespace": {"type": "string"},
+            "namespace": NAMESPACE_PROPERTY,
             "query": {"type": "string"},
             "topics": {"type": "array", "items": {"type": "string"}},
             "limit": {"type": "integer"},
             "include_candidates": {"type": "boolean"},
             "types": {"type": "array", "items": {"type": "string"}},
         },
-        ["namespace", "query"],
+        ["query"],
         "read",
     ),
     (
@@ -650,7 +688,7 @@ TOOLS = [
         "memory_timeline",
         "Newest records first for a namespace, each with its revision, and the count of pending candidates. status narrows it; status=candidate is the review list. A page holds about nine; while older records remain, next is set: pass it back as after for the following page.",
         {
-            "namespace": {"type": "string"},
+            "namespace": NAMESPACE_PROPERTY,
             "limit": {"type": "integer"},
             "status": {"type": "string", "enum": list(TIMELINE_STATUSES)},
             "after": {"type": "string", "description": "the next value a previous memory_timeline call returned"},
@@ -661,15 +699,15 @@ TOOLS = [
     (
         "memory_project_context",
         "A token-budgeted context packet for a task: constraints and decisions, task matches, open work, known failures, each with why it was chosen.",
-        {"namespace": {"type": "string"}, "task": {"type": "string"}, "topics": {"type": "array", "items": {"type": "string"}}, "budget": {"type": "integer"}},
+        {"namespace": NAMESPACE_PROPERTY, "task": {"type": "string"}, "topics": {"type": "array", "items": {"type": "string"}}, "budget": {"type": "integer"}},
         ["namespace", "task"],
         "read",
     ),
     (
         "memory_store",
-        "Store one durable fact, active. The server sets id and status, and the writer's name for a client with a token. Every field is screened: credentials, key material and the do-not-store marker are refused. supersedes retires an active record in the same namespace.",
+        "Store one durable fact, active. The server sets id and status, and the writer's name for a client with a token. Every field is screened: credentials, key material and the do-not-store marker are refused. supersedes retires an active record in the same namespace. With no namespace, it is the repository's.",
         {
-            "namespace": {"type": "string"},
+            "namespace": NAMESPACE_PROPERTY,
             "type": {"type": "string", "enum": list(TYPES)},
             "title": {"type": "string"},
             "content": {"type": "string"},
@@ -684,7 +722,7 @@ TOOLS = [
             "expires_at": {"type": "string"},
             "anchors": {"type": "array", "items": {"type": "string"}, "description": "What the fact is about, checkable later: entity:<entity_id>, path:<path>, host:<address>, url:<url>"},
         },
-        ["namespace", "title", "content"],
+        ["title", "content"],
         "write",
     ),
     (
@@ -696,7 +734,7 @@ TOOLS = [
     ),
     (
         "memory_update",
-        "Change a record's title, content, type, confidence, status (candidate to active, or back), topics, project_scopes, expires_at, sensitivity or anchors, at the revision you read. A mismatch changes nothing and returns the current record and revision.",
+        "Change a record's title, content, type, confidence, status (candidate to active, or back), topics, project_scopes, expires_at, sensitivity or anchors, at the revision you read. A missing or stale revision changes nothing and returns the current record and revision to retry with.",
         {"id": {"type": "string"}, "revision": {"type": "integer", "description": "The revision memory_get, memory_search or memory_timeline returned"}, "changes": {"type": "object"}},
         ["id", "revision", "changes"],
         "write",
@@ -704,21 +742,21 @@ TOOLS = [
     (
         "memory_answer",
         "The standing answer to a question, read straight from the database: no retrieval, no model call. Says plainly when there is no answer yet, or when the records it was written from have changed since.",
-        {"namespace": {"type": "string"}, "question": {"type": "string"}},
+        {"namespace": NAMESPACE_PROPERTY, "question": {"type": "string"}},
         ["namespace", "question"],
         "read",
     ),
     (
         "memory_question_add",
         "Declare a standing question. A background worker writes its answer from the records and rewrites it when they change.",
-        {"namespace": {"type": "string"}, "question": {"type": "string"}},
+        {"namespace": NAMESPACE_PROPERTY, "question": {"type": "string"}},
         ["namespace", "question"],
         "write",
     ),
     (
         "memory_questions",
         "Recurring questions the store answers badly, worst first, derived from what sessions actually asked. Each carries how often it was asked, how many asks came back empty, and the queries themselves.",
-        {"namespace": {"type": "string"}, "topics": {"items": {"type": "string"}, "type": "array"}, "min_asked": {"type": "integer"}, "limit": {"type": "integer"}},
+        {"namespace": NAMESPACE_PROPERTY, "topics": {"items": {"type": "string"}, "type": "array"}, "min_asked": {"type": "integer"}, "limit": {"type": "integer"}},
         ["namespace"],
         "read",
     ),
@@ -746,7 +784,7 @@ TOOLS = [
         "memory_session_close",
         "Close a session: with notes and a model server configured, queue extraction of candidate memories; the summary is kept as a candidate only when the add-on's summary_candidates option is on. Notes carrying the do-not-store marker are refused. A replay with the same op_id returns the first result.",
         {
-            "namespace": {"type": "string"},
+            "namespace": NAMESPACE_PROPERTY,
             "summary": {"type": "string"},
             "agent": {"type": "string"},
             "session": {"type": "string"},
@@ -780,6 +818,7 @@ TOOLS += [
     ("memory_anchor_sweep", "Check every entity anchor against Home Assistant now.", {}, [], "write"),
 ]
 TOOL_SCOPE = {name: scope for name, _d, _p, _r, scope in TOOLS}
+TAKES_NAMESPACE = frozenset(name for name, _d, props, _r, _s in TOOLS if "namespace" in props)
 
 
 def tool_list() -> list[dict]:
@@ -792,10 +831,30 @@ def tool_list() -> list[dict]:
 def call_tool(mem: Memory, name: str, args: dict, client: str, export_dir: str, verified: bool = False, wire: Callable[[dict], int] = serialized_bytes) -> dict:
     """`verified` is True for a client that authenticated by token: its name replaces any `agent` sent.
     `wire` measures a response on its transport, for the bootstrap budget. Every MCP call and REST route
-    comes through here, so a namespace argument is made canonical once, before any tool sees it."""
+    comes through here, so a namespace argument is resolved once (`Memory.ns`), before any tool sees it,
+    and the result names the namespace used. A search with none searches every namespace; a store with
+    none takes its repository's."""
     if not isinstance(args, dict):
         raise ToolError("arguments must be an object")
-    args = {**args, **{k: mem.canonical(args[k]) for k in NAMESPACE_ARGS if isinstance(args.get(k), str)}}
+    args = dict(args)
+    if isinstance(args.get("repository"), str):
+        args["repository"] = mem.canonical(args["repository"])
+    if name in TAKES_NAMESPACE:
+        given = args.get("namespace")
+        blank = given is None or (isinstance(given, str) and not given.strip())
+        if blank and name == "memory_search":
+            args["namespace"] = None
+        elif blank and args.get("repository"):
+            args["namespace"] = mem.ns(args["repository"])
+        else:
+            args["namespace"] = mem.ns("" if given is None else given)
+    result = _dispatch(mem, name, args, client, export_dir, verified, wire)
+    if name in TAKES_NAMESPACE and args["namespace"] is not None:
+        result.setdefault("namespace", args["namespace"])
+    return result
+
+
+def _dispatch(mem: Memory, name: str, args: dict, client: str, export_dir: str, verified: bool, wire: Callable[[dict], int]) -> dict:
     if verified:
         args = {**args, "agent": client}
     if name == "memory_namespace":

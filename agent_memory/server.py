@@ -64,16 +64,17 @@ MAX_BODY = 1 << 20  # bytes in one POST body
 
 def rest_arguments(path: str, one: dict[str, str]) -> dict:
     """A REST read's query string as its tool's arguments, so it reaches the tool through `mcp.call_tool`
-    like every MCP call. A missing namespace raises KeyError, answered 400."""
+    like every MCP call. A missing namespace reaches the tool empty: a search then searches every namespace, and
+    the other reads are refused with the stored namespaces."""
     if path == "/api/bootstrap":
-        return {"namespace": one["namespace"], "topics": one["topics"].split(",") if one.get("topics") else None}
+        return {"namespace": one.get("namespace", ""), "topics": one["topics"].split(",") if one.get("topics") else None}
     if path == "/api/search":
-        return {"namespace": one["namespace"], "query": one.get("query", ""), "limit": int(one.get("limit", 12)), "include_candidates": one.get("include_candidates") == "true"}
+        return {"namespace": one.get("namespace", ""), "query": one.get("query", ""), "limit": int(one.get("limit", 12)), "include_candidates": one.get("include_candidates") == "true"}
     if path == "/api/get":
         return {"ids": one.get("ids", "").split(",")}
     if path == "/api/timeline":
-        return {"namespace": one["namespace"], "limit": int(one.get("limit", 20)), "status": one.get("status"), "after": one.get("after")}
-    return {"namespace": one["namespace"], "task": one.get("task", ""), "budget": int(one["budget"]) if one.get("budget") else None}
+        return {"namespace": one.get("namespace", ""), "limit": int(one.get("limit", 20)), "status": one.get("status"), "after": one.get("after")}
+    return {"namespace": one.get("namespace", ""), "task": one.get("task", ""), "budget": int(one["budget"]) if one.get("budget") else None}
 
 
 def review_at(options: dict) -> str:

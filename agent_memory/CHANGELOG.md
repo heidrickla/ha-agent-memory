@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.25.1
+
+- Every tool that takes a namespace resolves it through one function, `Memory.ns`, and its result names the namespace used. A namespace in any case is accepted as before; a bare repository name, or `repo/<name>`, is the one stored namespace whose last segment it is (`ha-management` is `gitea/<owner>/ha-management`). A name that two stored namespaces end with is refused with both under `candidates`; one that names none, or an empty namespace, is refused with the stored namespaces under `namespaces`, so the next call can be right. Before, a bare name was refused with the namespace grammar alone, and a missing namespace failed with `KeyError: 'namespace'`.
+- `memory_search` without a namespace searches every namespace: global's scopes, and every other namespace holding records as reach, the way a hub reaches the repositories. Its result now carries `namespace` (`global` in that case).
+- `memory_store` with no namespace takes it from `repository`; without either it is refused with the stored namespaces.
+- `memory_update` without a revision is answered like a revision conflict: 409, nothing changed, with the record's current `revision` and `current` record, so one retry succeeds without a separate `memory_get`.
+
 ## 0.25.0
 
 - Every tool that takes a record id (`memory_forget`, `memory_update`, `memory_corroborate`, `memory_anchor_report`, and `memory_get` and the timeline's `after`) resolves it through one function, `Store.resolve`: a full id, or the short id bootstrap and search print, which is a prefix of at least 8 characters that one live record has. A shorter prefix is refused, and an ambiguous one is refused with the ids it matches; nothing changes in either case. `memory_get` lists such an id in `missing` and gives the reason under `refused`. Before, only `memory_get` took short ids, so a forget by the printed id failed with "no record".
