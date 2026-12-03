@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.25.2
+
+- The README screenshots are retaken from the current panel (overview and record browser, invented data) and the earlier-layout screenshots are removed. The README lists `memory_candidate_add` among the tools, states the requirements and gives a check that the add-on is up. No code changed.
+
 ## 0.25.1
 
 - Every tool that takes a namespace resolves it through one function, `Memory.ns`, and its result names the namespace used. A namespace in any case is accepted as before; a bare repository name, or `repo/<name>`, is the one stored namespace whose last segment it is (`ha-management` is `gitea/<owner>/ha-management`). A name that two stored namespaces end with is refused with both under `candidates`; one that names none, or an empty namespace, is refused with the stored namespaces under `namespaces`, so the next call can be right. Before, a bare name was refused with the namespace grammar alone, and a missing namespace failed with `KeyError: 'namespace'`.
