@@ -117,9 +117,12 @@ def test_the_page_links_the_vendored_theme_before_its_own_styles():
     # `theme-sync check agent_memory/airgap-theme` proves the copy is byte-identical to the pinned theme.
     out = page.render(data())
     assert out.index('href="airgap-theme/theme.css"') < out.index("<style>")
-    assert 'src="airgap-theme/theme.js"' in out and "data-theme-toggle" in out
+    assert 'src="airgap-theme/theme.js"' in out
+    # a text-only toggle: theme.js names the next of dark, light and Home Assistant default in it
+    assert "data-theme-toggle>Light theme</button>" in out
     for name in ("theme.css", "theme.js"):
         assert (THEME_DIR / name).read_text(encoding="utf-8").startswith("/* airgap-theme 1."), name
+    assert '[data-theme="default"]' in (THEME_DIR / "theme.css").read_text(encoding="utf-8")
 
 
 def test_the_theme_files_are_served_to_the_ingress_only(panel_http):

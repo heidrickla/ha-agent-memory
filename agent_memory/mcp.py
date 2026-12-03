@@ -19,7 +19,7 @@ from filters import DO_NOT_STORE, redact, screen
 from namespaces import MAX_NAMESPACE, canonicalizer, is_repository, normalize_remote, scopes_for, valid_namespace
 from store import TYPES, UPDATABLE, BadRef, Conflict, Duplicate, Refused, Rejected, Store, now_iso, tokens
 
-VERSION = "0.25.2"  # the add-on version; config.yaml and pyproject.toml carry the same, checked by a test
+VERSION = "0.26.0"  # the add-on version; config.yaml and pyproject.toml carry the same, checked by a test
 # The MCP revisions this server implements, newest first. Both places that name a version read it: the
 # initialize answer (`negotiate`) and the MCP-Protocol-Version header gate (`unsupported_header`). 2025-03-26
 # is here because the POST route takes JSON-RPC batches; 2025-11-25 because a request with Origin is refused.
