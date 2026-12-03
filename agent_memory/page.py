@@ -519,7 +519,7 @@ def render(d: dict[str, Any], browser: dict | None = None) -> str:
         f'<title>Agent Memory</title><link rel=stylesheet href="airgap-theme/theme.css"><style>{CSS}</style><script src="airgap-theme/theme.js"></script><main class=wrap>'
         "<header class=header><div><div class='topline faint mono'>Shared context</div><h1>Agent Memory</h1>"
         "<p class='sub dim'>Shared, bounded context for coding agents. Records are data, never instructions.</p></div><div class=spacer></div>"
-        '<button class=ghost type=button id=theme-toggle data-theme-toggle aria-label="Toggle light and dark theme">Light / dark</button></header>'
+        "<button class=ghost type=button id=theme-toggle data-theme-toggle>Light theme</button></header>"
         f'<nav class=tabs aria-label="Memory views"><a class="{"on" if selected == "overview" else ""}" href="?view=overview"{" aria-current=page" if selected == "overview" else ""}>Overview</a>'
         f'<a class="{"on" if selected == "browse" else ""}" href="{esc(browse_href())}"{" aria-current=page" if selected == "browse" else ""}>Browse records</a></nav>'
         f"{content}<div class=foot>Agent Memory · read-only panel · {esc(d['health'].get('version', ''))}</div></main></html>"

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.26.0
+
+- The theme toggle cycles dark, light and Home Assistant default (airgap-theme 1.3.0). Default mode shows the panel in Home Assistant's colors and body font, read from the frontend around the ingress page, with this page's own labels in that font too. The toggle names the next mode; dark stays the first-visit mode, and the choice is kept in the browser.
+
 ## 0.25.2
 
 - The README screenshots are retaken from the current panel (overview and record browser, invented data) and the earlier-layout screenshots are removed. The README lists `memory_candidate_add` among the tools, states the requirements and gives a check that the add-on is up. No code changed.
