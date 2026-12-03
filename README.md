@@ -2,34 +2,27 @@
 
 Home Assistant add-on: one shared, bounded memory for Claude Code, Codex and other MCP agents, so a session starts from what earlier sessions learned instead of re-reading the repository. Storage and retrieval run in the add-on on SQLite full-text search and never depend on a paid model or a model server; an encoder and a local model server, when configured, improve ranking and enrich session notes.
 
-## Redesigned panel review
+![The Agent Memory overview with service health, key metrics, record composition and model status](docs/images/agent-memory-overview-review.png)
 
-Lewis approved this visual direction on 2026-11-01. The capture shows the implemented overview with invented records and service readings. It is a local review preview, not the live Home Assistant panel; it was retaken on 2026-11-26 in the airgap theme.
+The panel is read-only and runs in the Home Assistant sidebar. The record browser searches and filters stored records and shows the content, revision and provenance of the selected one. Both captures use invented records and service readings.
 
-![The redesigned Agent Memory overview with service health, key metrics, record composition and model status](docs/images/agent-memory-overview-review.png)
+![The read-only record browser with filters, sample records and selected-record provenance](docs/images/agent-memory-browser-review.png)
 
-The record browser provides search and filters, a readable result list, and provenance for the selected record. This review capture also uses invented data and has no write controls.
+## Requirements
 
-![The redesigned read-only record browser with filters, sample records and selected-record provenance](docs/images/agent-memory-browser-review.png)
-
-## Previous panel screenshots
-
-These screenshots show the earlier live layout.
-
-![The Memory panel with its status tiles, the Connect an agent card and records by type](docs/images/panel.png)
-
-The Memory panel after a few example sessions: status, the commands that connect Claude Code and Codex, and records by type.
-
-![Records per namespace and the audit of the last 24 hours by action and by client](docs/images/activity.png)
-
-Records per namespace, and the last 24 hours of audited writes by action and client.
+| | |
+|---|---|
+| Home Assistant | Home Assistant OS or Supervised, for add-ons |
+| Architectures | amd64, aarch64 |
+| Agents | any MCP client that speaks streamable HTTP; setup commands for Claude Code and Codex below |
+| Optional | an OpenAI-style or Ollama server for enrichment, and an embedding model for embedding retrieval |
 
 ## Install
 
 [![Add the repository to Home Assistant](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fheidrickla%2Fha-agent-memory)
 [![Open the add-on in Home Assistant](https://my.home-assistant.io/badges/supervisor_addon.svg)](https://my.home-assistant.io/redirect/supervisor_addon/?addon=d6a204a0_agent_memory&repository_url=https%3A%2F%2Fgithub.com%2Fheidrickla%2Fha-agent-memory)
 
-Select the first button to add this repository, then the second to open Agent Memory and install it. The add-on runs on amd64 and aarch64.
+Select the first button to add this repository, then the second to open Agent Memory and install it.
 
 ## Setup
 
@@ -37,6 +30,8 @@ Select the first button to add this repository, then the second to open Agent Me
 2. Claude Code: run the logged command, `claude mcp add --scope user --transport http agent-memory http://<home-assistant-host>:8765/mcp --header 'Authorization: Bearer <token>'`, with the address you reach Home Assistant at.
 3. Codex: set `AGENT_MEMORY_TOKEN` to the `codex` token, and in `~/.codex/config.toml` add `[mcp_servers.agent_memory]` with `url = "http://<home-assistant-host>:8765/mcp"` and `bearer_token_env_var = "AGENT_MEMORY_TOKEN"`.
 4. Open the Memory panel in the sidebar: the Connect an agent card lists the clients and repeats the commands without the token.
+
+Check it works: `curl http://<home-assistant-host>:8765/health` answers JSON with `"status": "ok"` and `"ready": true`, and `claude mcp list` shows `agent-memory` as connected. If port 8765 is mapped to another host port on the Network section, use that port in the URLs.
 
 Another agent: add a client with its name and scopes on the Configuration tab and restart; its token appears in the log. A new token for an existing client: remove it, restart, add it back and restart. Nothing else needs to be typed: enrichment and embedding retrieval stay off until a model server URL is set.
 
@@ -79,9 +74,18 @@ All optional. The numeric and model options have built-in defaults.
 | Health | `GET /health` carries the add-on `version` (this code's constant), `schema` (the database's `user_version`) and `ready` (the database's schema equals what this version builds, compared with a database built in memory: every table, index, trigger, view and virtual table, each column's type, NOT NULL, default and primary key, each index's uniqueness and keys, and the text of each index, trigger, view and virtual table; a `reason` names what differs), where `ready` and `schema` are read from the database alone; it always answers JSON, as `{version, ready, schema, reason, status: error}` when the document cannot be built, and as `ready: false` when the database fails; another section that fails reports `<section>_error` and `status: degraded`; the schema is built in one writer transaction that any failed step rolls back; when the store cannot be opened (a database newer than this version, a held lock, a corrupt file, a full disk) only `/health` answers, as not ready with the exception class as `reason`, and every other route answers 503; the MCP `serverInfo` and the HTTP server report the same version; the image's `HEALTHCHECK` reads `GET /healthz` |
 | Page | Home Assistant ingress overview with dark and light modes, service health, navigable record and candidate counts, record composition, model status, maintenance, namespaces and audit detail; a read-only record browser supports search, status/type/namespace filters, paging, content and provenance. The browser requires the trusted Supervisor ingress proxy and has no token or write controls. |
 
+## Links
+
+| | |
+|---|---|
+| Add-on documentation | [agent_memory/DOCS.md](agent_memory/DOCS.md) |
+| How agents share memory | [docs/shared-memory.md](docs/shared-memory.md) |
+| Contributing | [Develop](#develop) |
+| License | [LICENSE](LICENSE) |
+
 ## Tools
 
-`memory_namespace`, `memory_bootstrap`, `memory_search`, `memory_get`, `memory_timeline`, `memory_project_context`, `memory_answer`, `memory_question_add`, `memory_questions`, `memory_store`, `memory_update`, `memory_corroborate`, `memory_forget`, `memory_session_close`, `memory_export`, `memory_anchors`, `memory_anchor_report`, `memory_anchor_sweep`. Flow: `bootstrap` → `search` → `get` selected ids, or `project_context(namespace, task)` for one bounded packet with a reason per record: task matches first, then the repository's constraints and decisions, open work, known failures and procedures. `bootstrap` lists the titles of active records, each under the shortest id prefix of 8 or more characters no other live record shares, which `memory_get` takes in place of the full id, and counts candidates in `candidates_pending`; `memory_timeline(namespace, status="candidate")` lists candidates for review with their revisions and counts those pending (the nightly [candidate review](#candidate-review) forgets duplicates and session state first), `memory_update(id, revision, {status: active})` promotes one, `memory_forget` drops it.
+`memory_namespace`, `memory_bootstrap`, `memory_search`, `memory_get`, `memory_timeline`, `memory_project_context`, `memory_answer`, `memory_question_add`, `memory_questions`, `memory_store`, `memory_candidate_add`, `memory_update`, `memory_corroborate`, `memory_forget`, `memory_session_close`, `memory_export`, `memory_anchors`, `memory_anchor_report`, `memory_anchor_sweep`. Flow: `bootstrap` → `search` → `get` selected ids, or `project_context(namespace, task)` for one bounded packet with a reason per record: task matches first, then the repository's constraints and decisions, open work, known failures and procedures. `bootstrap` lists the titles of active records, each under the shortest id prefix of 8 or more characters no other live record shares, which `memory_get` takes in place of the full id, and counts candidates in `candidates_pending`; `memory_timeline(namespace, status="candidate")` lists candidates for review with their revisions and counts those pending (the nightly [candidate review](#candidate-review) forgets duplicates and session state first), `memory_update(id, revision, {status: active})` promotes one, `memory_forget` drops it.
 
 ## Write protocol
 
