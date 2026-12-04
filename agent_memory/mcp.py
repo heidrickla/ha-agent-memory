@@ -19,7 +19,7 @@ from filters import DO_NOT_STORE, redact, screen
 from namespaces import MAX_NAMESPACE, canonicalizer, is_repository, normalize_remote, scopes_for, valid_namespace
 from store import TYPES, UPDATABLE, BadRef, Conflict, Duplicate, Refused, Rejected, Store, now_iso, tokens
 
-VERSION = "0.26.1"  # the add-on version; config.yaml and pyproject.toml carry the same, checked by a test
+VERSION = "0.27.0"  # the add-on version; config.yaml and pyproject.toml carry the same, checked by a test
 # The MCP revisions this server implements, newest first. Both places that name a version read it: the
 # initialize answer (`negotiate`) and the MCP-Protocol-Version header gate (`unsupported_header`). 2025-03-26
 # is here because the POST route takes JSON-RPC batches; 2025-11-25 because a request with Origin is refused.
@@ -67,6 +67,17 @@ OP_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{7,63}$")
 NOTES_LIMIT = 12000
 TOPIC_RE = re.compile(r"[\w.-]{1,40}")
 MAX_TOPICS = 8
+# The identity a caller declares in headers: recorded as attribution, never checked, never an authority.
+DECLARED_HEADERS = {"client": "Estate-Client", "orch": "Estate-Orch", "sub": "Estate-Sub"}
+DECLARED_RE = re.compile(r"[A-Za-z0-9:._-]{1,128}")
+# The argument each tool takes its session from; a declared orchestrator fills it when the request gives none.
+SESSION_ARG = {"memory_store": "source_session", "memory_candidate_add": "source_session", "memory_corroborate": "source_session", "memory_session_close": "session"}
+
+
+def declared_identity(headers) -> dict[str, str]:
+    """The declared client, orch and sub that are present and a short token; anything else is absent."""
+    found = {key: (headers.get(name) or "") for key, name in DECLARED_HEADERS.items()}
+    return {key: value for key, value in found.items() if DECLARED_RE.fullmatch(value)}
 
 
 class ToolError(Exception):
@@ -828,8 +839,9 @@ def tool_list() -> list[dict]:
     ]
 
 
-def call_tool(mem: Memory, name: str, args: dict, client: str, export_dir: str, verified: bool = False, wire: Callable[[dict], int] = serialized_bytes) -> dict:
+def call_tool(mem: Memory, name: str, args: dict, client: str, export_dir: str, verified: bool = False, wire: Callable[[dict], int] = serialized_bytes, declared: dict | None = None) -> dict:
     """`verified` is True for a client that authenticated by token: its name replaces any `agent` sent.
+    `declared` (from `declared_identity`) replaces `agent` with its client and fills a missing session with its orch.
     `wire` measures a response on its transport, for the bootstrap budget. Every MCP call and REST route
     comes through here, so a namespace argument is resolved once (`Memory.ns`), before any tool sees it,
     and the result names the namespace used. A search with none searches every namespace; a store with
@@ -848,15 +860,19 @@ def call_tool(mem: Memory, name: str, args: dict, client: str, export_dir: str, 
             args["namespace"] = mem.ns(args["repository"])
         else:
             args["namespace"] = mem.ns("" if given is None else given)
-    result = _dispatch(mem, name, args, client, export_dir, verified, wire)
+    result = _dispatch(mem, name, args, client, export_dir, verified, wire, declared or {})
     if name in TAKES_NAMESPACE and args["namespace"] is not None:
         result.setdefault("namespace", args["namespace"])
     return result
 
 
-def _dispatch(mem: Memory, name: str, args: dict, client: str, export_dir: str, verified: bool, wire: Callable[[dict], int]) -> dict:
+def _dispatch(mem: Memory, name: str, args: dict, client: str, export_dir: str, verified: bool, wire: Callable[[dict], int], declared: dict) -> dict:
     if verified:
         args = {**args, "agent": client}
+    if declared.get("client"):
+        args = {**args, "agent": declared["client"]}
+    if declared.get("orch") and name in SESSION_ARG and not args.get(SESSION_ARG[name]):
+        args = {**args, SESSION_ARG[name]: declared["orch"]}
     if name == "memory_namespace":
         return mem.namespace(str(args.get("remote_url", "")))
     if name == "memory_bootstrap":
@@ -933,7 +949,7 @@ def unsupported_header(header: str | None, body: object) -> dict | None:
     return {"error": f"unsupported MCP-Protocol-Version {header!r}", "supported": list(PROTOCOLS), "requested": header}
 
 
-def jsonrpc(mem: Memory, msg: dict, client: str, allowed_scopes: set[str], export_dir: str, verified: bool = False) -> dict | None:
+def jsonrpc(mem: Memory, msg: dict, client: str, allowed_scopes: set[str], export_dir: str, verified: bool = False, declared: dict | None = None) -> dict | None:
     """One JSON-RPC message in, one response out; None for notifications."""
     mid = msg.get("id")
     method = msg.get("method", "")
@@ -959,7 +975,7 @@ def jsonrpc(mem: Memory, msg: dict, client: str, allowed_scopes: set[str], expor
         if not permits(allowed_scopes, needed):
             return rpc_result(mid, {"error": f"client {client!r} lacks the {needed!r} scope"}, True)
         try:
-            result = call_tool(mem, name, args, client, export_dir, verified, lambda doc: serialized_bytes(rpc_result(mid, doc)))
+            result = call_tool(mem, name, args, client, export_dir, verified, lambda doc: serialized_bytes(rpc_result(mid, doc)), declared)
             return rpc_result(mid, result)
         except (ToolError, KeyError, ValueError, TypeError) as err:
             return rpc_result(mid, error_body(err), True)

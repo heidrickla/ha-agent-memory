@@ -445,6 +445,16 @@ def make_handler(app: App):
         def _client(self) -> tuple[str, set[str], bool] | None:
             peer = self.client_address[0]
             ident = app.auth.identify(self.headers.get("Authorization"), peer)
+            self.declared = mcp.declared_identity(self.headers)
+            d = self.declared
+            LOG.info(
+                "request path=%s client=%s estate_client=%s estate_orch=%s estate_sub=%s",
+                urlsplit(self.path).path,
+                ident[0] if ident else "-",
+                d.get("client", "-"),
+                d.get("orch", "-"),
+                d.get("sub", "-"),
+            )
             if ident is None:
                 app.denied += 1
                 app.store.audit(peer, "denied", detail=self.path)  # masked whole, then cut, by audit
@@ -514,7 +524,7 @@ def make_handler(app: App):
                 self._json(200, app.store.namespaces())
                 return
             try:
-                self._json(200, mcp.call_tool(app.memory, tool, rest_arguments(path, one), name, app.export_dir, verified))
+                self._json(200, mcp.call_tool(app.memory, tool, rest_arguments(path, one), name, app.export_dir, verified, declared=self.declared))
             except (mcp.ToolError, KeyError, ValueError, TypeError) as err:
                 self._json(400, {"error": str(err)})
 
@@ -541,7 +551,7 @@ def make_handler(app: App):
                     self._json(400, refused)
                     return
                 messages = body if isinstance(body, list) else [body]
-                replies = [r for r in (mcp.jsonrpc(app.memory, m, name, scopes, app.export_dir, verified) for m in messages if isinstance(m, dict)) if r]
+                replies = [r for r in (mcp.jsonrpc(app.memory, m, name, scopes, app.export_dir, verified, self.declared) for m in messages if isinstance(m, dict)) if r]
                 if not replies:
                     self._send(202, b"")
                     return
@@ -561,7 +571,7 @@ def make_handler(app: App):
                     self._json(403, {"error": f"client {name!r} lacks the {needed!r} scope"})
                 else:
                     try:
-                        self._json(200, mcp.call_tool(app.memory, tool, body, name, app.export_dir, verified))
+                        self._json(200, mcp.call_tool(app.memory, tool, body, name, app.export_dir, verified, declared=self.declared))
                     except (mcp.ToolError, KeyError, ValueError, TypeError) as err:
                         self._json(err.status if isinstance(err, mcp.ToolError) else 400, mcp.error_body(err))
             else:

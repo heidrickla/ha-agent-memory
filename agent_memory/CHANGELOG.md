@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.27.0
+
+- A request may declare who is calling in `Estate-Client`, `Estate-Orch` and `Estate-Sub` headers. Each is shape-checked (a short token) and never refused when absent or malformed. A declared client replaces `agent` on a write; a declared orchestrator fills the session (`source_session`, or `session` on `memory_session_close`) only when the request gives none. Authority is unchanged: the headers attribute, they never grant. Each request logs one line with the authenticated client and the three declared values (no session id, no token).
+
 ## 0.26.1
 
 - Vendor airgap-theme 1.3.1: light-mode cyan reaches 4.5:1 contrast, so cyan text and the primary button read on every light surface; in Home Assistant default mode, card-heading asides lose their letter-spacing and tiles their tinted gradient.
