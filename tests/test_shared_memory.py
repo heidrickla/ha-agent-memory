@@ -497,6 +497,14 @@ def test_a_record_with_a_missing_anchor_is_flagged_in_results(memory, store):
 # ------------------------------------------------------------------ 8. idempotent session close
 
 
+def test_an_op_id_with_a_trailing_newline_is_refused(tmp_path):
+    """`$` matches before a final newline, so an id the rule forbids passed until the pattern was anchored at the end of the string."""
+    app = srv.App({**OPTIONS, "ollama_url": "http://127.0.0.1:9"}, str(tmp_path))
+    with pytest.raises(mcp.ToolError, match="op_id"):
+        app.memory.session_close(NS, "x", "claude-code", "s1", "", "desk", True, "op-0123456789\n")
+    app.store.db.close()
+
+
 def test_a_replayed_close_returns_the_first_result_and_acts_once(tmp_path):
     app = srv.App({**OPTIONS, "ollama_url": "http://127.0.0.1:9"}, str(tmp_path))
     args = (NS, "Built the spool.", "claude-code", "s1", "decided to spool closes only", "desk", True, "op-0123456789")

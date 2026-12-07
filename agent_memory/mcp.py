@@ -63,7 +63,7 @@ CANDIDATE_PROPERTIES = {
 }
 CANDIDATE_REQUIRED = ["namespace", "title", "content"]
 STORED_FIELDS = ("id", "namespace", "type", "title", "status", "revision", "agent")
-OP_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{7,63}$")
+OP_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{7,63}")
 NOTES_LIMIT = 12000
 TOPIC_RE = re.compile(r"[\w.-]{1,40}")
 MAX_TOPICS = 8
@@ -548,7 +548,7 @@ class Memory:
         transaction, bound to the client and every input, and a replay of that id by the same client
         with the same inputs returns it."""
         self.scopes(namespace)
-        if op_id is not None and not (isinstance(op_id, str) and OP_ID_RE.match(op_id)):
+        if op_id is not None and not (isinstance(op_id, str) and OP_ID_RE.fullmatch(op_id)):
             raise ToolError("op_id must be 8 to 64 letters, digits, '-' or '_'")
         notes = notes or ""
         digest = hashlib.sha256(json.dumps([client, agent, namespace, summary, session, notes, bool(enrich)]).encode()).hexdigest()

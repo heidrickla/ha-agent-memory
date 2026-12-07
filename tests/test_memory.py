@@ -286,6 +286,27 @@ def test_secret_filter_refuses_credentials_and_marker():
     assert "[redacted:openai_key]" in filters.redact("key sk-abcdefghijklmnopqrstuvwxyz0123")
 
 
+def test_purge_reads_the_clock_once(store, monkeypatch):
+    """The cutoff and the tombstone stamp come from one reading, so a purge cannot stamp a time that its own cutoff disagrees with."""
+    import datetime as real
+    import types
+
+    import store as store_module
+
+    readings = iter(real.datetime(2026, 12, 6, 12, minute, tzinfo=real.UTC) for minute in range(0, 59))
+
+    class Clock(real.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return next(readings)
+
+    store.db.execute("insert into receipts(op_id, at, client, operation, digest, result) values ('op-clock-000001', '2000-01-01T00:00:00+00:00', 'desk', 'close', 'd', '{\"x\": 1}')")
+    monkeypatch.setattr(store_module, "dt", types.SimpleNamespace(datetime=Clock, UTC=real.UTC, timedelta=real.timedelta))
+    store.purge(30)
+    stamp = store.db.execute("select expired_at from receipts where op_id='op-clock-000001'").fetchone()[0]
+    assert stamp == "2026-12-06T12:00:00+00:00", "the stamp is the same reading the cutoff came from"
+
+
 def test_store_search_supersede_forget_and_purge(store):
     a = store.store(rec(), "desk")
     b = store.store(rec(type="failure-and-fix", title="Heredocs are blocked", content="Bash heredocs fail on this estate; write files with Write or Edit."), "desk")
