@@ -18,11 +18,12 @@ import os
 import pathlib
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 
 HERE = pathlib.Path(__file__).parent
 BASE = os.environ.get("AGENT_MEMORY_URL", "").rstrip("/") + "/api"
-if BASE == "/api":
+if not BASE.startswith(("http://", "https://")):  # urllib would also open file: and ftp: addresses
     sys.exit("set AGENT_MEMORY_URL to the service, http://<home-assistant-host>:8765")
 VARIABLE = "AGENT_MEMORY_TOKEN_CODEX" if "--codex" in sys.argv else "AGENT_MEMORY_TOKEN_CLAUDE"
 NAMESPACES = [
@@ -57,10 +58,12 @@ def token(name: str) -> str:
 TOKEN = token(VARIABLE)
 
 
-def get(path: str) -> object:
+def get(endpoint: str, **params: object) -> object:
+    path = urllib.parse.quote(endpoint, safe="")
+    query = urllib.parse.urlencode(params)
     headers = {"Authorization": f"Bearer {TOKEN}"} if TOKEN else {}
     try:
-        with urllib.request.urlopen(urllib.request.Request(f"{BASE}/{path}", headers=headers), timeout=15) as r:
+        with urllib.request.urlopen(urllib.request.Request(f"{BASE}/{path}?{query}", headers=headers), timeout=15) as r:
             return json.load(r)
     except urllib.error.HTTPError as err:
         sys.exit(f"the service refused {'the ' + VARIABLE + ' token' if TOKEN else 'this address'}: HTTP {err.code}")
@@ -68,8 +71,8 @@ def get(path: str) -> object:
 
 records = []
 for ns in NAMESPACES:
-    for item in get(f"timeline?namespace={ns}&limit=200")["items"]:
-        full = get(f"get?ids={item['id']}")
+    for item in get("timeline", namespace=ns, limit=200)["items"]:
+        full = get("get", ids=item["id"])
         recs = full.get("records", full) if isinstance(full, dict) else full
         records.extend(r for r in recs if isinstance(r, dict) and r.get("id") == item["id"])
 OUT.write_text(json.dumps(records, indent=1), encoding="utf-8")

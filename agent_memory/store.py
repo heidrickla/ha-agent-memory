@@ -1082,7 +1082,8 @@ class Store:
             return [self._row(r) for r in rows]
 
     def purge(self, deleted_days: int) -> int:
-        cutoff = (dt.datetime.now(dt.UTC) - dt.timedelta(days=deleted_days)).isoformat(timespec="seconds")
+        now = dt.datetime.now(dt.UTC)  # one reading: the cutoff and the tombstone stamp must agree
+        cutoff = (now - dt.timedelta(days=deleted_days)).isoformat(timespec="seconds")
         with self.transaction():
             cur = self.db.execute("delete from memories where deleted_at is not null and deleted_at < ?", (cutoff,))
             # A vector outlives nothing it was made from: purged, forgotten or never-live records lose theirs.
@@ -1092,7 +1093,7 @@ class Store:
             self.db.execute("delete from queries where at < ?", (cutoff,))
             # A receipt past the retention keeps its id, client and digest as a tombstone: a replay after
             # that is refused as expired, never run as a new operation.
-            self.db.execute("update receipts set result='{}', expired_at=? where at < ? and expired_at is null", (now_iso(), cutoff))
+            self.db.execute("update receipts set result='{}', expired_at=? where at < ? and expired_at is null", (now.isoformat(timespec="seconds"), cutoff))
         return cur.rowcount
 
     def put_embedding(self, rid: str, digest: str, model: str, vector: bytes) -> int:

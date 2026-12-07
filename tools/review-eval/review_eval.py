@@ -18,6 +18,7 @@ The database is a copy (an add-on backup's `data/memory.sqlite`); this script ne
 from __future__ import annotations
 
 import argparse
+import atexit
 import json
 import pathlib
 import shutil
@@ -46,6 +47,7 @@ import review  # noqa: E402
 from store import Store  # noqa: E402
 
 work = pathlib.Path(tempfile.mkdtemp(prefix="review-eval-"))
+atexit.register(shutil.rmtree, work, ignore_errors=True)  # removed on a raise or sys.exit too
 for name in ("memory.sqlite", "memory.sqlite-wal", "memory.sqlite-shm"):
     p = pathlib.Path(args.db).with_name(name)
     if p.exists():
@@ -117,4 +119,3 @@ print("decision:", "ship" if not wrong else "do not ship")
 if args.out:
     pathlib.Path(args.out).write_text(json.dumps(results, indent=1), encoding="utf-8")
 store.db.close()
-shutil.rmtree(work, ignore_errors=True)
