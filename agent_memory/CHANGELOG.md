@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.27.1
+
+GitHub release covering the changes since the 0.20.0 tag. The historical build notes below give the detailed changes.
+
+- Resolve repository namespaces regardless of case. An optional GitHub mirror mapping lets Forge and GitHub checkouts share their records. An unambiguous repository name or short record ID can be used by the tools that accept it.
+- Screen client-submitted memory candidates for nightly review and retain their session and source-line provenance. Keep namespace ownership in Markdown exports and improve standing-question matching and refresh.
+- Migrate the SQLite store transactionally to schema 4 and report schema readiness separately from other service health. Schema 4 adds the optional source line to stored records.
+- Negotiate supported MCP protocol revisions and attribute requests from optional `Estate-Client`, `Estate-Orch` and `Estate-Sub` headers. Authentication supplies permissions.
+- Browse records in the read-only Home Assistant panel with dark, light and Home Assistant default themes.
+- Build on Home Assistant base 3.24 and Python 3.14.
+
 ## 0.27.0
 
 - A request may declare who is calling in `Estate-Client`, `Estate-Orch` and `Estate-Sub` headers. Each is shape-checked (a short token) and never refused when absent or malformed. A declared client replaces `agent` on a write; a declared orchestrator fills the session (`source_session`, or `session` on `memory_session_close`) only when the request gives none. Authority is unchanged: the headers attribute, they never grant. Each request logs one line with the authenticated client and the three declared values (no session id, no token).
