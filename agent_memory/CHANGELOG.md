@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.27.2
+
+- Match idempotency keys against the complete allowed format and use one consistent cutoff throughout a purge.
+- Validate Alpine architecture overrides and improve how the evaluation tools handle retrieval and review options.
+- Shorten the README, update the panel screenshots and move configuration and development details into dedicated guides.
+
 ## 0.27.1
 
 GitHub release covering the changes since the 0.20.0 tag. The historical build notes below give the detailed changes.
