@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased changes
+
+- Recall can skip the exact revisions already shown and surface corrections or changed anchors in the same session.
+- Corroboration accepts the observed revision and an optional operation ID. Retrying the same observation after a lost response keeps a single piece of evidence.
+
 ## 0.27.2
 
 - Match idempotency keys against the complete allowed format and use one consistent cutoff throughout a purge.

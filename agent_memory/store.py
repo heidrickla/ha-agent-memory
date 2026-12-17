@@ -762,25 +762,35 @@ class Store:
             conf /= 2.0
         return {"proof_count": pro, "refutation_count": con, "effective_confidence": round(conf, 4)}
 
-    def corroborate(self, rid: str, quote: str, stance: str, client: str, agent: str = "", source_session: str = "") -> dict | None:
+    def corroborate(
+        self, rid: str, quote: str, stance: str, client: str, agent: str = "", source_session: str = "", *, revision: int | None = None, receipt: tuple[str, str] | None = None
+    ) -> dict | None:
         """Attach one observation to an existing record instead of storing a near-duplicate.
 
-        This is the operation the store was missing. Two sessions learning the same fact used to
-        produce two records that then disagreed as one aged; a session finding a record wrong had to
-        supersede it and erase the trail.
+        A revision binds the observation to the record the witness saw. When requested, its replay
+        receipt commits with the evidence and contains only the record ID and applied revision.
         """
         if stance not in ("corroborates", "contradicts"):
             raise ValueError("stance must be corroborates or contradicts")
         rec = self.get(rid)
         if rec is None:
             return None
-        self.refuse(client, rec["namespace"], rid, {"quote": quote, "agent": agent, "source_session": source_session})
+        fields = {"quote": quote, "agent": agent, "source_session": source_session}
+        if receipt is not None:
+            fields["op_id"] = receipt[0]
+        self.refuse(client, rec["namespace"], rid, fields)
         with self.transaction():
-            if self.db.execute("select 1 from memories where id=? and deleted_at is null", (rid,)).fetchone() is None:
+            current = self.db.execute("select revision from memories where id=? and deleted_at is null", (rid,)).fetchone()
+            if current is None:
                 return None  # forgotten since it was read
+            if revision is not None and current["revision"] != revision:
+                raise Conflict(self.get(rid) or rec)
             self._evidence(rid, rec["namespace"], quote, stance, client, agent, source_session)
             self.db.execute("update memories set updated_at=?, revision=revision+1 where id=?", (now_iso(), rid))
-        return self.get(rid)
+            if receipt is not None:
+                op_id, digest = receipt
+                self.put_receipt(op_id, client, "corroborate", digest, {"id": rid, "revision": current["revision"] + 1})
+            return self.get(rid)
 
     def _evidence(self, rid: str, namespace: str, quote: str, stance: str, client: str, agent: str = "", source_session: str = "", anchor: str | None = None) -> None:
         """One observation on a record, inside the caller's transaction; the caller advances the revision.
@@ -1368,7 +1378,17 @@ class Store:
         marks = ",".join("?" for _ in statuses)
         return f"deleted_at is null and status in ({marks}) and (expires_at is null or expires_at > '{now_iso()}')"
 
-    def search(self, query: str, scopes: list[str], limit: int = 20, statuses: tuple[str, ...] = ("active",), types: tuple[str, ...] = (), reach: tuple[str, ...] = ()) -> list[dict]:
+    def search(
+        self,
+        query: str,
+        scopes: list[str],
+        limit: int = 20,
+        statuses: tuple[str, ...] = ("active",),
+        types: tuple[str, ...] = (),
+        reach: tuple[str, ...] = (),
+        *,
+        seen: dict[str, set[int]] | None = None,
+    ) -> list[dict]:
         """Ranked hits: FTS relevance times scope, type and confidence weights. Snippets, not records.
 
         `reach` namespaces are searched too at weight 1.0, below every scope, so adding them
@@ -1388,7 +1408,7 @@ class Store:
             sql += " and m.type in (" + ",".join("?" for _ in types) + ")"
             params += list(types)
         with self.lock:  # the rows and their anchors and evidence as of one moment
-            rows = [(r, self._row(r)) for r in self.db.execute(sql, params).fetchall()]
+            rows = [(r, self._row(r)) for r in self.db.execute(sql, params).fetchall() if not seen or r["revision"] not in seen.get(r["id"], ())]
         hits = []
         for r, d in rows:
             base = -float(r["score"]) if self.fts else 1.0  # bm25 is negative, better is lower

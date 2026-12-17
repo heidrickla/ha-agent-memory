@@ -494,6 +494,92 @@ def test_a_record_with_a_missing_anchor_is_flagged_in_results(memory, store):
     assert "missing_anchors" not in memory.get([fine["id"]])["records"][0]
 
 
+def test_recall_excludes_only_the_revision_seen_at_bootstrap(http):
+    base, app = http
+    anchor = "entity:sensor.kiosk"
+    record = app.store.store(rec(title="Kiosk restarts", anchors=[anchor]), "desk")
+    status, boot = call(base, f"/api/bootstrap?namespace={NS}")
+    seen = boot["items"][0]
+    assert status == 200 and seen["revision"] == record["revision"]
+    search = {"namespace": NS, "query": "kiosk", "recall": True, "exclude_revisions": [{"id": seen["id"], "revision": seen["revision"]}]}
+    status, result = call(base, "/api/search", search)
+    assert status == 200 and result["hits"] == []
+    app.store.report_anchor(record["id"], anchor, "missing", "desk")
+    [hit] = call(base, "/api/search", search)[1]["hits"]
+    assert hit["revision"] > seen["revision"] and hit["missing_anchors"] == [anchor]
+    assert call(base, "/api/search", {**search, "exclude": [seen["id"]]})[1]["hits"] == []
+    assert call(base, "/api/search", {**search, "exclude_revisions": [{"id": seen["id"], "revision": True}]})[0] == 400
+
+
+def test_corroboration_replay_survives_restart_without_witnessing_a_new_revision(tmp_path):
+    path = str(tmp_path / "evidence.sqlite")
+    store = Store(path)
+    record = store.store(rec(), "desk")
+    memory = mcp.Memory(store, OPTIONS)
+    args = (record["id"], "I checked the restart policy.", "corroborates", "desk", "desk", "test-session")
+    first = memory.corroborate(*args, revision=record["revision"], op_id="observation-01")
+    assert first["corroborates"]["proof_count"] == 1
+    store.db.close()
+    store = Store(path)
+    memory = mcp.Memory(store, OPTIONS)
+    try:
+        before = store.get(record["id"])
+        edited = store.update(record["id"], {"title": "Current restart policy"}, "desk", before["revision"])
+        assert memory.corroborate(*args, revision=record["revision"], op_id="observation-01") == {
+            "id": record["id"],
+            "revision": before["revision"],
+            "replayed": True,
+        }
+        assert store.get(record["id"]) == edited and len(store.evidence(record["id"])) == 1
+        with pytest.raises(mcp.ToolError) as stale:
+            memory.corroborate(*args, revision=record["revision"], op_id="observation-02")
+        assert stale.value.status == 409 and stale.value.payload["revision"] == edited["revision"]
+        changed = (args[0], "The policy was checked again.", *args[2:])
+        with pytest.raises(mcp.ToolError) as conflict:
+            memory.corroborate(*changed, revision=record["revision"], op_id="observation-01")
+        assert conflict.value.status == 409
+        assert memory.corroborate(*changed, revision=edited["revision"], op_id="observation-02")["corroborates"]["proof_count"] == 2
+        assert memory.corroborate(*args)["corroborates"]["proof_count"] == 3
+        store.forget(record["id"], "desk", hard=True)
+        assert memory.corroborate(*args, revision=record["revision"], op_id="observation-01")["replayed"]
+        assert store.get(record["id"], include_deleted=True) is None
+    finally:
+        store.db.close()
+
+
+def test_corroboration_once_across_rest_and_mcp(http):
+    base, app = http
+    record = app.store.store(rec(), "desk")
+    args = {"id": record["id"], "revision": record["revision"], "quote": "The check confirms the restart policy.", "op_id": "observation-rest-mcp"}
+    assert call(base, "/api/corroborate", args)[0] == 403
+    assert call(base, "/api/corroborate", {k: v for k, v in args.items() if k != "revision"}, TOKEN)[0] == 400
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        rest = pool.submit(call, base, "/api/corroborate", args, TOKEN)
+        mcp_call = pool.submit(tool, base, "memory_corroborate", args, TOKEN)
+        rest_status, rest_body = rest.result()
+        mcp_error, mcp_body = mcp_call.result()
+    assert rest_status == 200 and not mcp_error
+    assert sum(reply.get("replayed", False) for reply in (rest_body, mcp_body)) == 1
+    assert app.store.get(record["id"])["revision"] == record["revision"] + 1
+    assert len(app.store.evidence(record["id"])) == 1
+
+
+def test_evidence_and_receipt_commit_together(memory, store, monkeypatch):
+    record = store.store(rec(), "desk")
+    args = (record["id"], "The policy matches this run.", "corroborates", "desk", "desk", "")
+
+    def broken(*args, **kwargs):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "put_receipt", broken)
+        with pytest.raises(sqlite3.OperationalError):
+            memory.corroborate(*args, revision=record["revision"], op_id="observation-atomic")
+    assert store.get(record["id"]) == record and store.evidence(record["id"]) == []
+    assert store.receipt("observation-atomic") is None
+    assert memory.corroborate(*args, revision=record["revision"], op_id="observation-atomic")["corroborates"]["proof_count"] == 1
+
+
 # ------------------------------------------------------------------ 8. idempotent session close
 
 

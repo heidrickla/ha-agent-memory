@@ -13,7 +13,9 @@ Another agent: add a client with its name and scopes on the Configuration tab an
 
 Agents call `POST /mcp` on port 8765 with JSON-RPC (MCP streamable HTTP, JSON responses). Start with `memory_bootstrap(namespace)`; the namespace comes from the repository's git remote through `memory_namespace(remote_url)`. Every tool also takes a repository's bare name, or `repo/<name>`, for the one stored namespace that ends with it, and names the namespace it used; `memory_search` without a namespace searches every namespace.
 
-`memory_bootstrap` lists titles under short ids; `memory_get` takes a short id or a full one. `memory_project_context` puts task matches before the standing constraints. `memory_search` takes `min_cosine`, `exclude` and `recall` for a lookup a hook makes from a prompt; hits carry `cosine` when the encoder ranked them. Returns and fetches are counted per record, and the page lists active records nothing returned in 30 days.
+`memory_bootstrap` lists titles with short IDs and revisions. `memory_get` takes a short or full ID. `memory_project_context` puts task matches before the standing constraints. A prompt recall can pass `recall: true`, `min_cosine` and `exclude_revisions` to `memory_search`. Give each previously shown record as `{"id": "...", "revision": 1}` so the next revision can surface. The `exclude` argument skips an ID regardless of revision. Hits carry `cosine` when the encoder ranked them. Returns and fetches are counted per record, and the page lists active records nothing returned in 30 days.
+
+To retry `memory_corroborate` safely, send the record's observed `revision` and reuse the same `op_id` and inputs on each attempt. A replay acknowledges the original write without adding evidence.
 
 | Response | Budget |
 |---|---:|

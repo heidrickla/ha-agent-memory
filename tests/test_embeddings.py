@@ -551,6 +551,20 @@ def test_exclude_drops_what_the_caller_has_shown_by_id_prefix(tmp_path, enc):
     assert [h["id"] for h in app.memory.search(NS, "encoder", limit=1, exclude=[a])["hits"]] == [b], "the limit counts what is left"
 
 
+@pytest.mark.parametrize("hybrid", [False, True])
+def test_seen_revisions_do_not_fill_the_ranking_shortlists(tmp_path, enc, hybrid):
+    app = srv.App(options(enc[0] if hybrid else None), str(tmp_path))
+    shown = [put(app, "Encoder card", "encoder card", confidence=1.0) for _ in range(55)]
+    unseen = put(app, "Backup server", "encoder recovery procedure with command and caveats", confidence=0.1)
+    if hybrid:
+        app.indexer.step()
+    first = app.memory.search(NS, "encoder card", limit=1)
+    assert first["ranking"] == ("rrf" if hybrid else "fts") and first["hits"][0]["id"] in shown
+    seen = [{"id": rid, "revision": 1} for rid in shown]
+    result = app.memory.search(NS, "encoder card", limit=1, recall=True, exclude_revisions=seen)
+    assert result["ranking"] == first["ranking"] and [hit["id"] for hit in result["hits"]] == [unseen]
+
+
 def test_a_recall_is_counted_as_a_return_but_not_as_a_question_asked(tmp_path, enc):
     app = srv.App(options(enc[0]), str(tmp_path))
     rid = put(app, "Encoder card", "the encoder runs on card one")

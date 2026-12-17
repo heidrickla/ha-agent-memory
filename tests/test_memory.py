@@ -668,7 +668,7 @@ def test_restart_preserves_writes(tmp_path):
 def test_bootstrap_lists_titles_under_short_ids_that_memory_get_takes(memory, store):
     ids = [store.store(rec(title=f"Constraint {i}: the office kiosk reloads its dashboard nightly"), "desk")["id"] for i in range(15)]
     boot = memory.bootstrap(NS)
-    assert all(set(i) == {"id", "type", "title"} and len(i["id"]) == 8 for i in boot["items"]), "titles only, no snippet"
+    assert all(set(i) == {"id", "revision", "type", "title"} and len(i["id"]) == 8 and i["revision"] == 1 for i in boot["items"]), "titles with IDs and revisions fit without snippets"
     assert len(boot["items"]) == 12, "every constraint the bootstrap reads fits as a title"
     got = memory.get([i["id"] for i in boot["items"][:3]])
     assert [r["id"] for r in got["records"]] == [store.resolve(i["id"]) for i in boot["items"][:3]] and got["missing"] == []

@@ -51,7 +51,7 @@ Each anchor keeps its last definitive state, `unchecked`, `ok` or `missing`, and
 
 | | |
 |---|---|
-| Search arguments | `min_cosine` keeps hits at least that similar, and none under FTS ranking; `exclude` drops hits whose id starts with an entry of 8 or more characters; `recall: true` writes no row to the demand signal. A client hook searching with each prompt sets all three |
+| Search arguments | `min_cosine` keeps hits at least that similar and requires embedding ranking. `exclude_revisions` accepts up to 200 `{"id": "...", "revision": 1}` pairs on `POST /api/search` and `memory_search`. Use full IDs or unique prefixes of at least 8 characters. Bootstrap and search return each item's revision. Matching pairs leave both ranking lists before the result limit is applied, and a changed revision can surface. `exclude` drops matching ID prefixes of 8 or more characters at any revision. `recall: true` writes no row to the demand signal. |
 | Counted | `returned`: hits of search, recall and project context; `fetched`: records `memory_get` returned. Bootstrap and timeline are not counted |
 | Storage | table `usage(record_id, returned, fetched, last_returned_at, last_fetched_at)`, apart from `memories` so a read never re-indexes full text; purge and hard forget drop rows |
 | Unused | the page lists active records older than 30 days that nothing returned in 30 days, oldest first, once counting has run 30 days (audit row `usage-start`) |
@@ -163,6 +163,8 @@ The option is a flat list of `kind:model` entries and is optional, so an add-on 
 ## Evidence
 
 `confidence` is what the writer asserted. `memory_corroborate(id, quote, stance)` attaches one dated, attributed, quoted observation, so a second session can agree or disagree without superseding the record, which would erase its history and the disagreement.
+
+`memory_corroborate` and `POST /api/corroborate` accept the record's observed `revision`. A stale revision returns the current revision and refuses the observation. To allow retries, include `op_id` with that revision. Use 8–64 ASCII letters, digits, underscores or hyphens, starting with a letter or digit. Retrying the same request as the same client returns `{"id": "...", "revision": 2, "replayed": true}` using the originally applied revision. A changed request or a different client gets a conflict (REST 409 or MCP `isError`), and an expired receipt is refused (REST 410). Each call without an `op_id` adds an observation if it succeeds.
 
 | | |
 |---|---|

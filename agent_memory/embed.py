@@ -178,7 +178,9 @@ def encoder_from(options: dict) -> Encoder | None:
     return Encoder(url, (options.get("embed_model") or "").strip() or DEFAULT_MODEL, float(options.get("embed_timeout_s") or DEFAULT_TIMEOUT_S))
 
 
-def scoped_vectors(store, identity: tuple[str, str], scopes: list[str], statuses: tuple[str, ...], types: tuple[str, ...] = (), reach: tuple[str, ...] = ()) -> dict | None:
+def scoped_vectors(
+    store, identity: tuple[str, str], scopes: list[str], statuses: tuple[str, ...], types: tuple[str, ...] = (), reach: tuple[str, ...] = (), *, seen: dict[str, set[int]] | None = None
+) -> dict | None:
     """Current vectors for every record FTS could return for these arguments, or None when any lacks one.
 
     The record set is FTS's: the same scopes then reach, statuses, types and liveness. A record without a
@@ -188,7 +190,7 @@ def scoped_vectors(store, identity: tuple[str, str], scopes: list[str], statuses
     if not spaces:
         return {}
     sql = (
-        f"select m.id, m.title, m.content, e.digest, e.vector from memories m left join embeddings e on e.record_id = m.id "
+        f"select m.id, m.title, m.content, m.revision, e.digest, e.vector from memories m left join embeddings e on e.record_id = m.id "
         f"where m.namespace in ({','.join('?' for _ in spaces)}) and {store._live(statuses)}"
     )
     params: list = [*spaces, *statuses]
@@ -201,7 +203,8 @@ def scoped_vectors(store, identity: tuple[str, str], scopes: list[str], statuses
     for r in rows:
         if r["vector"] is None or r["digest"] != digest(*identity, document_text(r["title"], r["content"])):
             return None
-        out[r["id"]] = unpack(r["vector"])
+        if not seen or r["revision"] not in seen.get(r["id"], ()):
+            out[r["id"]] = unpack(r["vector"])
     return out
 
 
@@ -245,18 +248,27 @@ def fuse(store, fts: list[dict], qvec: list[float], vectors: dict, scopes: list[
 
 
 def retrieve(
-    store, encoder: Encoder | None, query: str, scopes: list[str], limit: int, statuses: tuple[str, ...] = ("active",), types: tuple[str, ...] = (), reach: tuple[str, ...] = ()
+    store,
+    encoder: Encoder | None,
+    query: str,
+    scopes: list[str],
+    limit: int,
+    statuses: tuple[str, ...] = ("active",),
+    types: tuple[str, ...] = (),
+    reach: tuple[str, ...] = (),
+    *,
+    seen: dict[str, set[int]] | None = None,
 ) -> tuple[list[dict], str, list[dict]]:
     """(hits, ranking, fts_hits). Ranking is "rrf" or "fts". FTS always runs: it is the fallback, the
     fusion's keyword list and the demand signal's count. `store.search` sorts every match before it
     cuts, so the deeper list's first `limit` are what a search at `limit` returns."""
-    deep = store.search(query, scopes, limit=max(limit, FUSE_DEPTH), statuses=statuses, types=types, reach=reach)
+    deep = store.search(query, scopes, limit=max(limit, FUSE_DEPTH), statuses=statuses, types=types, reach=reach, seen=seen)
     fts = deep[:limit]
     if encoder is None or not query.strip():
         return fts, "fts", fts
     try:
         identity = encoder.ready()
-        vectors = scoped_vectors(store, identity, scopes, statuses, types, reach) if identity else None
+        vectors = scoped_vectors(store, identity, scopes, statuses, types, reach, seen=seen) if identity else None
         qvec = encoder.embed_query(query) if vectors else None  # nothing in reach: nothing to rank
         if qvec is not None:
             return fuse(store, deep, qvec, vectors, scopes, limit), "rrf", fts

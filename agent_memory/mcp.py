@@ -117,11 +117,13 @@ class Memory:
         self.last_sweep: dict = {}
         self.encoder: embed.Encoder | None = None  # set by the app when embed_url is configured
 
-    def _retrieve(self, query: str, scopes: list[str], limit: int, statuses: tuple[str, ...], types: tuple[str, ...], reach: tuple[str, ...]) -> tuple[list[dict], str, list[dict]]:
+    def _retrieve(
+        self, query: str, scopes: list[str], limit: int, statuses: tuple[str, ...], types: tuple[str, ...], reach: tuple[str, ...], seen: dict[str, set[int]] | None = None
+    ) -> tuple[list[dict], str, list[dict]]:
         """FTS fused with cosine when the encoder answers, else FTS (`embed.retrieve`). A query that screens as carrying a
         secret is not sent to the encoder."""
         encoder = None if screen(query) else self.encoder
-        return embed.retrieve(self.store, encoder, query, scopes, limit, statuses, types, reach)
+        return embed.retrieve(self.store, encoder, query, scopes, limit, statuses, types, reach, seen=seen)
 
     # ------------------------------------------------------------ helpers
     def scopes(self, namespace: str, topics: list[str] | None = None) -> list[str]:
@@ -207,8 +209,16 @@ class Memory:
         for r in (*constraints, *open_work, *recent):
             if r["id"] not in seen:
                 seen.add(r["id"])
-                items.append({"id": self.store.short_id(r["id"]), "type": r["type"], "title": r["title"], **({"missing_anchors": r["missing_anchors"]} if r.get("missing_anchors") else {})})
-        fields = ("id", "type", "title", "missing_anchors")
+                items.append(
+                    {
+                        "id": self.store.short_id(r["id"]),
+                        "revision": r["revision"],
+                        "type": r["type"],
+                        "title": r["title"],
+                        **({"missing_anchors": r["missing_anchors"]} if r.get("missing_anchors") else {}),
+                    }
+                )
+        fields = ("id", "revision", "type", "title", "missing_anchors")
         # The budget covers the bytes on the wire, the transport's envelope and escaping included.
         # Placeholders take the widest value each counter can have, so the final response is never
         # longer than measured.
@@ -247,11 +257,13 @@ class Memory:
         recall: bool = False,
         min_cosine: float | None = None,
         exclude: list[str] | None = None,
+        exclude_revisions: list[dict] | None = None,
     ) -> dict:
         """`recall` marks a lookup a hook made from a prompt: not a question anyone asked, so it is
         not recorded as demand. `min_cosine` keeps hits at least that similar, and none under
         full-text ranking, which has no cosine. `exclude` drops hits whose id starts with an entry
-        of 8 or more characters: what the caller has already shown. No namespace searches global's
+        of 8 or more characters. `exclude_revisions` excludes only the revisions already shown before
+        ranking cuts the lists. No namespace searches global's
         scopes and reaches every other namespace, as a hub reaches the repositories."""
         everywhere = namespace is None
         namespace = "global" if namespace is None else namespace
@@ -260,7 +272,8 @@ class Memory:
         statuses = ("active", "candidate") if include_candidates else ("active",)
         limit = max(1, min(int(limit), 50))
         skip = tuple(dict.fromkeys(e for e in (str(x).strip() for x in (exclude or [])[:200]) if len(e) >= 8))
-        hits, ranking, fts = self._retrieve(query, scopes, min(limit + len(skip), 50), statuses, tuple(types or ()), tuple(reach))
+        seen = self._seen_revisions(exclude_revisions)
+        hits, ranking, fts = self._retrieve(query, scopes, min(limit + len(skip), 50), statuses, tuple(types or ()), tuple(reach), seen)
         if skip:
             hits = [h for h in hits if not h["id"].startswith(skip)]
         if min_cosine is not None:
@@ -277,6 +290,25 @@ class Memory:
         )
         self.store.note_use([h["id"] for h in packed], "returned")
         return {"namespace": namespace, "query": query, "scopes": scopes, "reach": reach, "ranking": ranking, "hits": packed, "approx_tokens": used, "truncated": truncated, "note": NOTE}
+
+    def _seen_revisions(self, entries: list[dict] | None) -> dict[str, set[int]]:
+        seen: dict[str, set[int]] = {}
+        if entries is None:
+            return seen
+        if not isinstance(entries, list) or len(entries) > 200:
+            raise ToolError("exclude_revisions must be an array of at most 200 entries")
+        for entry in entries:
+            ref = entry.get("id") if isinstance(entry, dict) else None
+            revision = entry.get("revision") if isinstance(entry, dict) else None
+            if not isinstance(ref, str) or len(ref.strip()) < 8 or type(revision) is not int or revision < 1:
+                raise ToolError("exclude_revisions entries need an id of at least 8 characters and a positive integer revision")
+            try:
+                rid = self.store.resolve(ref)
+            except BadRef:
+                continue  # A prefix that became ambiguous cannot identify a record already seen.
+            if rid is not None:
+                seen.setdefault(rid, set()).add(revision)
+        return seen
 
     def answer(self, namespace: str, question: str) -> dict:
         """A standing answer, read from the database. Never retrieves, never calls a model.
@@ -514,23 +546,37 @@ class Memory:
     def _current(rec: dict) -> dict:
         return {k: rec[k] for k in ("id", "namespace", "type", "title", "content", "confidence", "status", "revision", "anchors", "topics", "project_scopes", "expires_at", "updated_at") if k in rec}
 
-    def corroborate(self, rid: str, quote: str, stance: str, client: str, agent: str, source_session: str) -> dict:
-        # The quote is a verbatim observation and goes through the same secret screen as a store
-        # (`Store.corroborate`): "here is the line that proves it" is how a credential reaches a record.
+    def corroborate(self, rid: str, quote: str, stance: str, client: str, agent: str, source_session: str, revision: int | None = None, op_id: str | None = None) -> dict:
         if stance not in ("corroborates", "contradicts"):
             raise ToolError("stance must be corroborates or contradicts")
-        rid = self.rid(rid)
-        try:
-            rec = self.store.corroborate(rid, quote, stance, client, agent, source_session)
-        except Refused as err:
-            raise ToolError(f"not recorded: {err}") from err
-        if rec is None:
-            raise ToolError(f"no record {rid}")
-        return {
-            stance: {k: rec[k] for k in ("id", "title", "proof_count", "refutation_count", "effective_confidence")},
-            "asserted_confidence": rec["confidence"],
-            "evidence": self.store.evidence(rid, 5),
-        }
+        if op_id is not None and not (isinstance(op_id, str) and OP_ID_RE.fullmatch(op_id)):
+            raise ToolError("op_id must be 8 to 64 letters, digits, '-' or '_' and start with a letter or digit")
+        if (op_id is not None or revision is not None) and (type(revision) is not int or revision < 1):
+            raise ToolError("revision must be the positive integer revision observed on the record")
+        receipt = None
+        with self.store.lock:
+            if op_id is not None:
+                digest = hashlib.sha256(json.dumps([rid, quote, stance, client, agent, source_session, revision]).encode()).hexdigest()
+                if (replay := self._replay(op_id, digest, client, "corroborate")) is not None:
+                    return replay
+                receipt = (op_id, digest)
+            rid = self.rid(rid)
+            try:
+                rec = self.store.corroborate(rid, quote, stance, client, agent, source_session, revision=revision, receipt=receipt)
+            except Conflict as err:
+                raise self._stale(str(err), err.current) from err
+            except Refused as err:
+                raise ToolError(f"not recorded: {err}") from err
+            if rec is None:
+                raise ToolError(f"no record {rid}")
+            result = {
+                stance: {k: rec[k] for k in ("id", "title", "proof_count", "refutation_count", "effective_confidence")},
+                "asserted_confidence": rec["confidence"],
+                "evidence": self.store.evidence(rid, 5),
+            }
+            if op_id is not None:
+                result.update(id=rid, revision=rec["revision"])
+            return result
 
     def forget(self, rid: str, client: str) -> dict:
         rid = self.rid(rid)
@@ -599,19 +645,20 @@ class Memory:
                 self.store.put_receipt(op_id, client, "session_close", digest, result)
         return result
 
-    def _replay(self, op_id: str | None, digest: str, client: str) -> dict | None:
-        """The first result of a session_close already done under `op_id`, or None. The id used by
-        another client or for another close is refused (409); an id past the receipt retention is
+    def _replay(self, op_id: str | None, digest: str, client: str, operation: str = "session_close") -> dict | None:
+        """Return the saved receipt for this request, or None. An id used by
+        another client or for a different request is refused (409); one past retention is
         refused as expired (410), never run again."""
         done = self.store.receipt(op_id) if op_id else None
         if done is None:
             return None
         if done["client"] != client:
             raise ToolError(f"op_id {op_id} was used by another client", status=409)
-        if done["digest"] != digest:
-            raise ToolError(f"op_id {op_id} was used for a different close", status=409)
+        label = "close" if operation == "session_close" else "observation"
+        if done["operation"] != operation or done["digest"] != digest:
+            raise ToolError(f"op_id {op_id} was used for a different {label}", status=409)
         if done["expired"]:
-            raise ToolError(f"op_id {op_id} expired: its close was applied at {done['at']}", status=410)
+            raise ToolError(f"op_id {op_id} expired: its {label} was applied at {done['at']}", status=410)
         return {**done["result"], "replayed": True}
 
     def project_context(self, namespace: str, task: str, topics: list[str] | None = None, budget: int | None = None, client: str = "") -> dict:
@@ -684,6 +731,12 @@ TOOLS = [
             "limit": {"type": "integer"},
             "include_candidates": {"type": "boolean"},
             "types": {"type": "array", "items": {"type": "string"}},
+            "exclude_revisions": {
+                "type": "array",
+                "description": "Record IDs or unique prefixes with the revisions already shown",
+                "maxItems": 200,
+                "items": {"type": "object", "properties": {"id": {"type": "string", "minLength": 8}, "revision": {"type": "integer", "minimum": 1}}, "required": ["id", "revision"]},
+            },
         },
         ["query"],
         "read",
@@ -780,6 +833,8 @@ TOOLS = [
             "stance": {"enum": ["corroborates", "contradicts"]},
             "agent": {"type": "string"},
             "source_session": {"type": "string"},
+            "revision": {"type": "integer", "minimum": 1, "description": "The revision observed on the record, required when op_id is set"},
+            "op_id": {"type": "string", "description": "Stable observation id for retries, 8-64 letters, digits, '-' or '_', starting with a letter or digit"},
         },
         ["id", "quote"],
         "write",
@@ -889,6 +944,7 @@ def _dispatch(mem: Memory, name: str, args: dict, client: str, export_dir: str, 
             args.get("recall") is True,
             args.get("min_cosine"),
             args.get("exclude"),
+            args.get("exclude_revisions"),
         )
     if name == "memory_get":
         return mem.get(list(args.get("ids") or []))
@@ -909,7 +965,7 @@ def _dispatch(mem: Memory, name: str, args: dict, client: str, export_dir: str, 
     if name == "memory_questions":
         return mem.questions(args["namespace"], args.get("topics"), args.get("min_asked") or 2, args.get("limit") or 20)
     if name == "memory_corroborate":
-        return mem.corroborate(args["id"], args["quote"], args.get("stance", "corroborates"), client, args.get("agent", ""), args.get("source_session", ""))
+        return mem.corroborate(args["id"], args["quote"], args.get("stance", "corroborates"), client, args.get("agent", ""), args.get("source_session", ""), args.get("revision"), args.get("op_id"))
     if name == "memory_forget":
         return mem.forget(args["id"], client)
     if name == "memory_session_close":
