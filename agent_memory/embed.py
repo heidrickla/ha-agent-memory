@@ -1,6 +1,6 @@
 """Embedding retrieval: record vectors from an OpenAI-style `/v1/embeddings` server, kept in the store.
 
-Measured offline on the frozen eval (`tools/retrieval-eval/`) against the 150-record store: the
+Measured offline with the retrieval eval (`tools/retrieval-eval/`) on a private 150-record store: the
 fusion of FTS5 and cosine over Qwen3-Embedding-0.6B vectors scored MRR 0.81 against FTS5's 0.74
 (paired 95% interval +0.014 to +0.122); cosine alone scored 0.82 with an interval crossing zero.
 

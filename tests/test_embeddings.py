@@ -32,8 +32,8 @@ import server as srv
 
 ROOT = Path(__file__).resolve().parent.parent
 
-NS = "gitea/heidrickla/ha-management"
-OTHER = "gitea/heidrickla/ha-loops"
+NS = "gitea/heidrickla/app-one"
+OTHER = "gitea/heidrickla/app-two"
 MODEL = "qwen3-emb-0.6b"
 SNAP = "aaaa1111bbbb2222cccc3333dddd4444eeee5555"
 ROOT_PATH = f"/hf/hub/models--Qwen--Qwen3-Embedding-0.6B/snapshots/{SNAP}"
@@ -421,7 +421,7 @@ def test_cosine_reaches_exactly_the_records_fts_can(tmp_path, enc):
     put(app, "Other repo", "zebra in another repository", namespace=OTHER)
     put(app, "Global", "zebra everywhere", namespace="global")
     put(app, "Topic", "zebra topic", namespace="topics/networking")
-    put(app, "Elsewhere", "zebra elsewhere", namespace="gitea/heidrickla/web-access")
+    put(app, "Elsewhere", "zebra elsewhere", namespace="gitea/heidrickla/app-three")
     app.indexer.step()
     cases = [
         ([NS, "global"], ("active",), (), ()),

@@ -28,7 +28,7 @@ import review
 import server as srv
 from enrich import PROMPT_VERSION, OpenAIChat
 
-NS = "gitea/heidrickla/ha-management"
+NS = "gitea/heidrickla/app-one"
 
 
 class FakeJudge:

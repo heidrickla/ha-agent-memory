@@ -1,7 +1,7 @@
 """Offline retrieval evaluation: the live records in a scratch store built by the repo's own code,
 the frozen query set, and the rank of each query's target record.
 
-  python fetch.py                    # records.json from the service's get route, which logs nothing
+  records.json and queries.json are in this folder; replace them with your own records and queries
   python eval.py <checkout> [label] [-v]
   python eval.py <checkout> [label] --hub <namespace>
   python eval.py <checkout> [label] --embeddings embeddings.json [--hub <namespace>]
@@ -87,7 +87,7 @@ with tempfile.TemporaryDirectory() as tmp:
         configs.append("prod")
 
     def ranked(q: str, scopes: list, reach: tuple) -> dict:
-        # Candidates included: this measures ranking, and 14 of the 24 targets are unpromoted
+        # Candidates included: this measures ranking, and some targets may be unpromoted
         # candidates that default search hides whatever the ranking.
         out = {"fts": store.search(q, scopes, limit=20, statuses=STATUSES, reach=reach)}
         if emb_file:

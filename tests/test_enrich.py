@@ -16,10 +16,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "agent_memory"))
 import enrich
 import server as srv
 
-NS = "gitea/example/ha-management"
+NS = "gitea/example/app-one"
 GOOD = {
     "memories": [
-        {"type": "architectural-decision", "title": "Loops live in an add-on", "content": "Recurring work runs in the ha-loops add-on, not on the desktop.", "confidence": 0.9},
+        {"type": "architectural-decision", "title": "Loops live in an add-on", "content": "Recurring work runs in the app-two add-on, not on the desktop.", "confidence": 0.9},
         {"type": "constraint", "title": "No token on the command line", "content": "Secrets travel on stdin, never argv.", "confidence": 0.95},
         {"type": "failure-and-fix", "title": "s6 hides the Supervisor token", "content": "Read it from /run/s6/container_environment in run.sh.", "confidence": 0.9},
         {"type": "next-step", "title": "Fix the six core log errors", "content": "Start with homeassistant.helpers.entity.", "confidence": 0.7},

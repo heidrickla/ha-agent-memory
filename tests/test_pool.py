@@ -18,7 +18,7 @@ import server as srv
 from enrich import Pool, Worker
 from store import Store
 
-NS = "gitea/heidrickla/ha-management"
+NS = "gitea/heidrickla/app-one"
 GOOD = json.dumps({"memories": [{"type": "constraint", "title": "One model per GPU", "content": "Card 0 serves the memory model only.", "confidence": 0.9}]})
 
 

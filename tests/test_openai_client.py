@@ -21,7 +21,7 @@ import server as srv
 from enrich import Ollama, OpenAIChat, Worker, client_for
 from store import Store
 
-NS = "gitea/heidrickla/ha-management"
+NS = "gitea/heidrickla/app-one"
 GOOD = {"memories": [{"type": "constraint", "title": "One model per GPU", "content": "Card 0 serves the memory model and nothing else.", "confidence": 0.9}]}
 
 

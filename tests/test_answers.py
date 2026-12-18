@@ -20,7 +20,7 @@ import store as store_mod
 from enrich import ANSWER_CHARS, ANSWER_INSTRUCTIONS, ANSWER_SENTENCES, NOTHING_KNOWN, Worker
 from store import Store
 
-NS = "gitea/example/ha-management"
+NS = "gitea/example/app-one"
 OPTIONS = {"github_owner": "heidrickla", "forge_owner": "example", "forge_hosts": ["forge.example"], "project_links": []}
 QUESTION = "which host carries the HA VM"
 

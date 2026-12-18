@@ -14,8 +14,8 @@ import mcp
 from store import Store
 
 OPTIONS = {"github_owner": "heidrickla", "forge_owner": "example", "forge_hosts": ["forge.example"]}
-NS = "gitea/example/ha-management"
-LOOPS = "gitea/example/ha-loops"
+NS = "gitea/example/app-one"
+LOOPS = "gitea/example/app-two"
 
 
 @pytest.fixture
@@ -47,7 +47,7 @@ def test_a_search_without_a_namespace_searches_every_namespace(memory):
     assert out["namespace"] == "global" and set(out["reach"]) >= {NS, LOOPS}
 
 
-@pytest.mark.parametrize("given", ["ha-management", "repo/ha-management", "HA-Management"])
+@pytest.mark.parametrize("given", ["app-one", "repo/app-one", "App-One"])
 def test_a_bare_repository_name_resolves_to_its_one_namespace_and_says_so(memory, given):
     put(memory, NS, "Panel wiring", "The alarm panel is wired through the Envisalink module.")
     put(memory, LOOPS, "Loop timing", "The alarm loop polls every second.")
@@ -60,10 +60,10 @@ def test_a_bare_repository_name_resolves_to_its_one_namespace_and_says_so(memory
 
 def test_a_bare_name_two_namespaces_share_is_refused_with_both(memory):
     put(memory, NS, "Panel wiring", "The alarm panel is wired through the Envisalink module.")
-    put(memory, "github/someone/ha-management", "A fork", "Someone else's copy of the repository.")
-    err, out = call(memory, "memory_search", {"namespace": "ha-management", "query": "alarm"})
+    put(memory, "github/someone/app-one", "A fork", "Someone else's copy of the repository.")
+    err, out = call(memory, "memory_search", {"namespace": "app-one", "query": "alarm"})
     assert err and "bad arguments" not in out["error"]
-    assert out["candidates"] == [NS, "github/someone/ha-management"]
+    assert out["candidates"] == [NS, "github/someone/app-one"]
 
 
 def test_an_unknown_name_is_refused_with_the_existing_namespaces(memory):
@@ -75,7 +75,7 @@ def test_an_unknown_name_is_refused_with_the_existing_namespaces(memory):
 def test_a_store_with_an_empty_namespace_takes_it_from_the_repository_or_lists_the_namespaces(memory):
     put(memory, NS, "Panel wiring", "The alarm panel is wired through the Envisalink module.")
     record = {"namespace": "", "type": "repository-fact", "title": "Deploys", "content": "Deploys go through the forge."}
-    err, out = call(memory, "memory_store", {**record, "repository": "ha-management"})
+    err, out = call(memory, "memory_store", {**record, "repository": "app-one"})
     assert not err, out
     assert out["stored"]["namespace"] == NS
     err, out = call(memory, "memory_store", record)

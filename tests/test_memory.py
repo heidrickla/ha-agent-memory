@@ -28,12 +28,12 @@ OPTIONS = {
     "github_owner": "heidrickla",
     "forge_owner": "example",
     "forge_hosts": ["forge.example", "192.0.2.20"],
-    "project_links": [{"project": "homelab", "namespaces": ["gitea/example/ha-management", "gitea/example/ha-loops"]}],
+    "project_links": [{"project": "homelab", "namespaces": ["gitea/example/app-one", "gitea/example/app-two"]}],
     "context_budget_tokens": 4000,
     "hard_context_limit_tokens": 8000,
     "retention_deleted_days": 30,
 }
-NS = "gitea/example/ha-management"
+NS = "gitea/example/app-one"
 
 
 @pytest.fixture
@@ -220,7 +220,7 @@ def test_namespace_normalisation_accepts_ours_and_refuses_others():
     args = ("heidrickla", "example", ("forge.example", "192.0.2.20"))
     assert ns.normalize_remote("git@github.com:heidrickla/homelab.git", *args) == "github/heidrickla/homelab"
     assert ns.normalize_remote("https://user:pw@github.com/heidrickla/homelab.git?x=1#f", *args) == "github/heidrickla/homelab"
-    assert ns.normalize_remote("ssh://forge.example/example/ha-loops.git", *args) == "gitea/example/ha-loops"
+    assert ns.normalize_remote("ssh://forge.example/example/app-two.git", *args) == "gitea/example/app-two"
     assert ns.normalize_remote("ssh://git@192.0.2.20:2222/example/ai-research.git", *args) == "gitea/example/ai-research"
     assert ns.normalize_remote("git@github.com:someoneelse/homelab.git", *args) is None
     assert ns.normalize_remote("https://github.com/heidrickla/a/b.git", *args) is None
@@ -230,14 +230,14 @@ def test_namespace_normalisation_accepts_ours_and_refuses_others():
 
 def test_an_owner_rename_moves_every_namespace_under_it_once(store):
     old, new = "gitea/example/", "gitea/heidrickla/"
-    a = store.store(rec(repository="gitea/example/ha-management"), "desk")
-    b = store.store(rec(namespace="gitea/example/ha-loops", title="Nightly checks", content="The loops add-on runs the nightly checks."), "desk")
+    a = store.store(rec(repository="gitea/example/app-one"), "desk")
+    b = store.store(rec(namespace="gitea/example/app-two", title="Nightly checks", content="The loops add-on runs the nightly checks."), "desk")
     gh = store.store(rec(namespace="github/heidrickla/ha-glkvm", title="GitHub copy", content="A GitHub namespace is not the forge."), "desk")
     store.note_query(NS, "desk", "search", "nightly checks", 1, 0.5)
     store.enqueue("enrich", NS, {"id": a["id"]})
     store.add_question(NS, "Which host runs the HA VM?", "desk")
-    store.add_question("gitea/heidrickla/ha-management", "Which host runs the HA VM?", "desk")
-    store.add_question("gitea/example/ha-loops", "When do the loops run?", "desk")
+    store.add_question("gitea/heidrickla/app-one", "Which host runs the HA VM?", "desk")
+    store.add_question("gitea/example/app-two", "When do the loops run?", "desk")
 
     moved = store.rename_namespaces(old, new, "desk")
     assert moved == {
@@ -248,12 +248,12 @@ def test_an_owner_rename_moves_every_namespace_under_it_once(store):
         "questions.namespace": 1,
         "questions.duplicates_dropped": 1,
     }
-    assert store.get(a["id"])["namespace"] == "gitea/heidrickla/ha-management"
-    assert store.get(a["id"])["repository"] == "gitea/heidrickla/ha-management"
-    assert store.get(b["id"])["namespace"] == "gitea/heidrickla/ha-loops"
+    assert store.get(a["id"])["namespace"] == "gitea/heidrickla/app-one"
+    assert store.get(a["id"])["repository"] == "gitea/heidrickla/app-one"
+    assert store.get(b["id"])["namespace"] == "gitea/heidrickla/app-two"
     assert store.get(gh["id"])["namespace"] == "github/heidrickla/ha-glkvm"
-    assert [h["id"] for h in store.search("nightly", ["gitea/heidrickla/ha-loops"])] == [b["id"]]
-    assert store.search("nightly", ["gitea/example/ha-loops"]) == []
+    assert [h["id"] for h in store.search("nightly", ["gitea/heidrickla/app-two"])] == [b["id"]]
+    assert store.search("nightly", ["gitea/example/app-two"]) == []
     for table in ("memories", "jobs", "queries", "questions"):
         assert store.db.execute(f"select count(*) from {table} where namespace like 'gitea/example/%'").fetchone()[0] == 0, table
     assert store.db.execute("select count(*) from questions").fetchone()[0] == 2
@@ -272,7 +272,7 @@ def test_the_add_on_applies_namespace_renames_from_its_options(tmp_path):
     rid = first.store.store(rec(), "desk")["id"]
     first.store.db.close()
     renamed = srv.App({**OPTIONS, "forge_owner": "heidrickla", "namespace_renames": [{"from": "gitea/example/", "to": "gitea/heidrickla/"}]}, str(tmp_path))
-    assert renamed.store.get(rid)["namespace"] == "gitea/heidrickla/ha-management"
+    assert renamed.store.get(rid)["namespace"] == "gitea/heidrickla/app-one"
 
 
 def test_secret_filter_refuses_credentials_and_marker():
@@ -353,7 +353,7 @@ def test_an_index_made_before_stemming_is_rebuilt_on_open(tmp_path):
 
 
 def test_scope_order_and_isolation(memory, store):
-    store.store(rec(namespace="gitea/example/ha-loops", title="Loops runs at 03:30", content="The nightly run is at 03:30 local."), "desk")
+    store.store(rec(namespace="gitea/example/app-two", title="Loops runs at 03:30", content="The nightly run is at 03:30 local."), "desk")
     store.store(rec(namespace="projects/homelab", title="Shared: forge is 192.0.2.20", content="The personal forge answers on 192.0.2.20:3000."), "desk")
     store.store(rec(namespace="global", title="Dark mode by default", content="Every UI starts dark."), "desk")
     store.store(rec(namespace="gitea/example/ai-research", title="Codex is the proposer", content="Codex CLI proposes primitives."), "desk")
@@ -361,7 +361,7 @@ def test_scope_order_and_isolation(memory, store):
     found = {h["namespace"] for h in out["hits"]}
     assert "projects/homelab" in found and "global" in found
     assert "gitea/example/ai-research" not in found  # another repository, not linked
-    assert "gitea/example/ha-loops" not in found  # a sibling repository is not in scope by default
+    assert "gitea/example/app-two" not in found  # a sibling repository is not in scope by default
     assert out["scopes"] == [NS, "projects/homelab", "global"]
     with pytest.raises(mcp.ToolError):
         memory.bootstrap("not/a/namespace")
@@ -494,17 +494,17 @@ def test_a_hub_reaches_other_repositories_below_its_own_scopes(store):
     same = {"title": "Rebuild the installer after a change", "content": "The installer is rebuilt after every change; an earlier copy is out of date."}
     own = store.store(rec(**same), "desk")
     shared = store.store(rec(namespace="global", **same), "desk")
-    sibling = store.store(rec(namespace="gitea/example/web-access", **same), "desk")
+    sibling = store.store(rec(namespace="gitea/example/app-three", **same), "desk")
     store.store(rec(namespace="topics/windows", **same), "desk")
     found = hub.search(NS, "installer rebuilt")
     assert [h["id"] for h in found["hits"]] == [own["id"], shared["id"], sibling["id"]]
-    assert found["reach"] == ["gitea/example/web-access"], "only repository namespaces are reached"
-    assert found["hits"][2]["why"].startswith("reach gitea/example/web-access")
+    assert found["reach"] == ["gitea/example/app-three"], "only repository namespaces are reached"
+    assert found["hits"][2]["why"].startswith("reach gitea/example/app-three")
     assert [h["id"] for h in plain.search(NS, "installer rebuilt")["hits"]] == [own["id"], shared["id"]]
     assert sibling["id"] in [r["id"] for r in hub.project_context(NS, "installer rebuilt")["records"]]
     assert sibling["id"] not in [r["id"] for r in plain.project_context(NS, "installer rebuilt")["records"]]
     assert sibling["id"] not in [store.resolve(i["id"]) for i in hub.bootstrap(NS)["items"]]
-    assert [h["id"] for h in hub.search("gitea/example/web-access", "installer rebuilt")["hits"]] == [sibling["id"], shared["id"]], "a namespace not in hubs keeps its scopes"
+    assert [h["id"] for h in hub.search("gitea/example/app-three", "installer rebuilt")["hits"]] == [sibling["id"], shared["id"]], "a namespace not in hubs keeps its scopes"
 
 
 def test_budgets_are_enforced_and_reported(memory, store):

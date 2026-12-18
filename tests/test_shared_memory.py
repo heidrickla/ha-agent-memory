@@ -20,8 +20,8 @@ import mcp
 import server as srv
 from store import Conflict, Refused, Rejected, Store, now_iso
 
-NS = "gitea/heidrickla/ha-management"
-OTHER = "gitea/heidrickla/ha-loops"
+NS = "gitea/heidrickla/app-one"
+OTHER = "gitea/heidrickla/app-two"
 TOKEN = "claude-token-for-tests-0123456789abcdef"
 SECRET = "ghp_" + "a" * 36  # the github_token pattern's shape, not a credential
 OPTIONS = {

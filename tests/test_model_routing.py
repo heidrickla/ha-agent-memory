@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "agent_memory"))
 from enrich import NOTHING_KNOWN, Ollama, Worker
 from store import Store
 
-NS = "gitea/example/ha-management"
+NS = "gitea/example/app-one"
 GOOD_JSON = '{"memories": [{"type": "constraint", "title": "A fact", "content": "Something true.", "confidence": 0.8}]}'
 
 

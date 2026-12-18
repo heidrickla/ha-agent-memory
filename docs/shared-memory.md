@@ -61,7 +61,7 @@ Session close queues an extraction job and the worker stores candidates. Clients
 
 ## Evaluation
 
-- Retrieval: `tools/retrieval-eval/` (frozen queries against a frozen snapshot).
+- Retrieval: `tools/retrieval-eval/` (frozen queries against a record set; the shipped set is synthetic).
 - Nightly review: `tools/review-eval/` (verdicts against the reviews agents made).
 - Bootstrap: the serialized size of every bootstrap, against its budget.
 - Write protocol: tests for revision conflicts, supersede rules, idempotent replay, the screen over every field, and server-owned status and identity.

@@ -34,7 +34,7 @@ import server as srv
 from enrich import Worker
 from store import Refused, Store, now_iso
 
-NS = "gitea/heidrickla/ha-management"
+NS = "gitea/heidrickla/app-one"
 SECRET = "ghp_" + "b" * 36  # the github_token pattern's shape, not a credential
 READER, WRITER = "reader-token-0123456789abcdef", "writer-token-0123456789abcdef"
 OPTIONS = {

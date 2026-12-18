@@ -58,7 +58,7 @@ Each anchor keeps its last definitive state, `unchecked`, `ok` or `missing`, and
 
 ## Embedding retrieval
 
-`embed_url` names an OpenAI-style `/v1` server with an embedding model. Frozen eval (`tools/retrieval-eval/`), MRR, with the paired 95% interval against FTS5:
+`embed_url` names an OpenAI-style `/v1` server with an embedding model. Measured offline on a private store with a frozen query set, MRR, with the paired 95% interval against FTS5:
 
 | Store | Queries | FTS5 | Cosine alone | Fusion |
 |---|---|---|---|---|
@@ -90,7 +90,7 @@ embed_model: qwen3-emb-0.6b
 embed_timeout_s: 2
 ```
 
-Measure a retrieval change offline before shipping it: `python tools/retrieval-eval/eval.py . --embeddings tools/retrieval-eval/embeddings.json` ranks the frozen queries through `agent_memory/embed.py` with the vectors `embed_eval.py` fetched.
+Measure a retrieval change offline before shipping it: `python tools/retrieval-eval/eval.py . --embeddings tools/retrieval-eval/embeddings.json` ranks the queries in `tools/retrieval-eval/queries.json` against the records in `records.json` through `agent_memory/embed.py`, with the vectors `embed_eval.py` fetched. Both files are a small synthetic set; point them at your own records and queries, then refreeze the queries with `sha256sum queries.json > queries.sha256`.
 
 ## Candidate review
 
@@ -179,4 +179,4 @@ A contradicted record stays `active` and readable: disagreement is recorded, not
 
 ## Clients
 
-A client listed by name alone gets a token the add-on generates; it is logged once and only its sha256 is kept, in `/data/client_tokens.json`. A client whose token is made elsewhere lists its sha256 as `token_sha256`. An agent sends `Authorization: Bearer <token>`: Claude Code through `--header` on `claude mcp add` or a `headersHelper`, Codex through `bearer_token_env_var`. `tools/retrieval-eval/fetch.py` reads `AGENT_MEMORY_URL` and sends `AGENT_MEMORY_TOKEN_CLAUDE` (`--codex`: `AGENT_MEMORY_TOKEN_CODEX`), from the process environment, then the Windows user environment.
+A client listed by name alone gets a token the add-on generates; it is logged once and only its sha256 is kept, in `/data/client_tokens.json`. A client whose token is made elsewhere lists its sha256 as `token_sha256`. An agent sends `Authorization: Bearer <token>`: Claude Code through `--header` on `claude mcp add` or a `headersHelper`, Codex through `bearer_token_env_var`.

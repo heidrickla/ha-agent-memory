@@ -1,0 +1,58 @@
+[
+ {
+  "id": "11111111-0000-4000-8000-000000000000",
+  "namespace": "gitea/example/app-one",
+  "type": "repository-fact",
+  "title": "Nightly backup schedule",
+  "content": "The app-one backup job runs at 03:30 local time and keeps the last seven archives on the NAS share."
+ },
+ {
+  "id": "22222222-0000-4000-8000-000000000000",
+  "namespace": "gitea/example/app-one",
+  "type": "constraint",
+  "title": "Webhook retries",
+  "content": "A failed webhook is retried three times with exponential backoff; after that the event is dropped and logged."
+ },
+ {
+  "id": "33333333-0000-4000-8000-000000000000",
+  "namespace": "gitea/example/app-one",
+  "type": "architectural-decision",
+  "title": "Switch the cache to SQLite",
+  "content": "The in-memory cache was replaced by SQLite so restarts keep their state and memory use stays flat."
+ },
+ {
+  "id": "44444444-0000-4000-8000-000000000000",
+  "namespace": "gitea/example/app-two",
+  "type": "repository-fact",
+  "title": "Display panel brightness",
+  "content": "The wall panel dims to 20 percent after sunset and returns to full brightness at sunrise."
+ },
+ {
+  "id": "55555555-0000-4000-8000-000000000000",
+  "namespace": "gitea/example/app-two",
+  "type": "constraint",
+  "title": "Firmware update window",
+  "content": "Firmware updates for the sensors are applied on Sunday mornings only, never while the heating is running."
+ },
+ {
+  "id": "66666666-0000-4000-8000-000000000000",
+  "namespace": "gitea/example/app-two",
+  "type": "architectural-decision",
+  "title": "Move to MQTT discovery",
+  "content": "Sensors announce themselves over MQTT discovery, so no entity is configured by hand any more."
+ },
+ {
+  "id": "77777777-0000-4000-8000-000000000000",
+  "namespace": "global",
+  "type": "preference",
+  "title": "Commit message style",
+  "content": "Commit subjects use Conventional Commits: a type, an optional scope, then an imperative description in lowercase."
+ },
+ {
+  "id": "88888888-0000-4000-8000-000000000000",
+  "namespace": "global",
+  "type": "constraint",
+  "title": "Secrets handling",
+  "content": "Credentials live in the secret store and are never printed; a log shows only the length of a value."
+ }
+]

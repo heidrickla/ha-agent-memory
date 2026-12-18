@@ -16,7 +16,7 @@ Method, fixed before any result (2026-09-28):
   query. Record text: title, newline, content, no prompt, as the card says for documents.
 - Scopes, statuses, limit 20 and the hub split are eval.py's. Lists are cut to 20 before fusion.
   Ties: higher cosine, then id.
-- Bootstrap: paired MRR difference against a, resampling the 24 target records (their K, M and P
+- Bootstrap: paired MRR difference against a, resampling the target records (their K, M and P
   queries travel together), 5000 draws, seed 0, 2.5 and 97.5 percentiles.
 - Decision: better when the overall interval is above zero and neither K nor M MRR drops by more
   than 0.02. No weight or k is tuned on these queries.

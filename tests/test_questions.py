@@ -15,7 +15,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "agent_memory"))
 from store import Store, demand_terms, jaccard, normalise
 
-NS = "gitea/example/ha-management"
+NS = "gitea/example/app-one"
 
 
 @pytest.fixture

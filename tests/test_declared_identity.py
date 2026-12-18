@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "agent_memory"))
 import mcp
 import server as srv
 
-NS = "gitea/heidrickla/ha-management"
+NS = "gitea/heidrickla/app-one"
 TOKEN = "[redacted credential-field 39 chars]"
 OPTIONS = {
     "summary_candidates": True,
