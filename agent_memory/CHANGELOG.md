@@ -2,6 +2,7 @@
 
 ## Unreleased changes
 
+- The README screenshots are retaken from the current panel with invented data.
 - Recall can skip the exact revisions already shown and surface corrections or changed anchors in the same session.
 - Corroboration accepts the observed revision and an optional operation ID. Retrying the same observation after a lost response keeps a single piece of evidence.
 
