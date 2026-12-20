@@ -12,10 +12,12 @@ on:
     paths:
       - "agent_memory/**"
       - ".gitea/workflows/image.yml"
+      - "tests/check_image.py"
   pull_request:
     paths:
       - "agent_memory/**"
       - ".gitea/workflows/image.yml"
+      - "tests/check_image.py"
   workflow_dispatch:
 
 jobs:
@@ -64,13 +66,13 @@ jobs:
           echo '{"clients": [], "project_links": [], "namespace_renames": []}' > "$RUNNER_TEMP/data/options.json"
           docker create --name "$NAME" --platform ${{ matrix.platform }} -e SUPERVISOR_TOKEN=ci "$TAG" > /dev/null
           docker cp "$RUNNER_TEMP/data/." "$NAME:/data"
+          docker cp tests/check_image.py "$NAME:/tmp/agent-memory-check-image.py"
           docker start "$NAME" > /dev/null
           ok=0
           for _ in $(seq 1 60); do
-            if docker exec "$NAME" curl -fsS http://127.0.0.1:8765/healthz; then ok=1; break; fi
+            if docker exec "$NAME" python3 /tmp/agent-memory-check-image.py > /dev/null 2>&1; then ok=1; break; fi
             sleep 2
           done
-          docker logs "$NAME" 2>&1 | tail -n 20
           test "$ok" = 1
 
       - name: Remove the container and image

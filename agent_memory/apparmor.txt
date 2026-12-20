@@ -26,6 +26,13 @@ profile agent_memory flags=(attach_disconnected,mediate_deleted) {
   /tmp/** rwk,
   /run.sh ix,
 
+  # The startup process adopts existing state and drops to the service user.
+  capability chown,
+  capability setgid,
+  capability setuid,
+  # s6 signals the service after it has changed identity.
+  capability kill,
+
   # options, findings and the override corpus
   /data/** rwk,
 

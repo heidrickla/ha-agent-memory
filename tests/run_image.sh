@@ -16,7 +16,6 @@ cleanup() {
 trap cleanup EXIT
 fail() {
   echo "FAIL $*"
-  docker logs "$name" 2>&1 | sed -E 's/(shown once: |Bearer )[A-Za-z0-9_-]+/\1<token>/g' | tail -20
   exit 1
 }
 python3 - "$data/options.json" "$(dirname "$0")/../agent_memory/config.yaml" << 'EOF'
@@ -36,15 +35,16 @@ for line in block.splitlines():
 json.dump({"clients": clients, "project_links": [], "namespace_renames": []}, open(sys.argv[1], "w"))
 print("default clients:", [c["name"] for c in clients])
 EOF
-start() {
-  docker run -d --name "$name" ${platform:+--platform "$platform"} -v "$data:/data" -p "127.0.0.1:$port:8765" "$image" > /dev/null
+wait_ready() {
   for _ in $(seq 1 60); do
-    curl -fsS "http://127.0.0.1:$port/healthz" > /dev/null 2>&1 && return 0
+    docker exec "$name" python3 /tmp/agent-memory-check-image.py > /dev/null 2>&1 && return 0
     sleep 1
   done
-  fail "the add-on did not answer /healthz within 60 s"
+  fail "the unprivileged server did not become ready within 60 s"
 }
-start
+docker run -d --name "$name" ${platform:+--platform "$platform"} -v "$data:/data" -p "127.0.0.1:$port:8765" "$image" > /dev/null
+docker cp "$(dirname "$0")/check_image.py" "$name:/tmp/agent-memory-check-image.py"
+wait_ready
 logs=$(docker logs "$name" 2>&1)
 [ "$(grep -c 'new token, shown once' <<< "$logs")" = 2 ] || fail "two new tokens logged on first start"
 token=$(sed -nE "s/.*client 'claude-code': new token, shown once: ([A-Za-z0-9_-]+)$/\1/p" <<< "$logs")
@@ -65,20 +65,22 @@ grep -q "\"version\": \"$version\"" "$data/reply.json" || fail "serverInfo carri
 store='{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"memory_store","arguments":{"namespace":"github/octo/tools","type":"constraint","title":"Image check","content":"The image stores and finds a record."}}}'
 [ "$(mcp "$token" "$store")" = 200 ] || fail "memory_store with the token"
 grep -q '"agent\\": \\"claude-code\\"' "$data/reply.json" || fail "the record names the client as its writer"
-code=$(curl -sS -o "$data/boot.json" -w '%{http_code}' -H "Authorization: Bearer $token" "http://127.0.0.1:$port/api/bootstrap?namespace=github/octo/tools")
-[ "$code" = 200 ] || fail "REST bootstrap answers with the token"
-grep -q "Image check" "$data/boot.json" || fail "REST bootstrap returns the stored record"
+check_record() {
+  local code
+  code=$(curl -sS -o "$data/boot.json" -w '%{http_code}' -H "Authorization: Bearer $token" "http://127.0.0.1:$port/api/bootstrap?namespace=github/octo/tools")
+  [ "$code" = 200 ] || fail "REST bootstrap answers with the token"
+  grep -q "Image check" "$data/boot.json" || fail "REST bootstrap returns the stored record"
+}
+check_record
 [ "$(stat -c %a "$data/client_tokens.json")" = 600 ] || fail "client_tokens.json is mode 600"
-if grep -qF -- "$token" "$data/client_tokens.json"; then fail "the token itself is not kept"; fi
+printf '%s' "$token" | docker exec -i "$name" python3 -c 'import sys; from pathlib import Path; assert sys.stdin.buffer.read() not in Path("/data/client_tokens.json").read_bytes()' || fail "the token itself is not kept"
 echo "first start: tokens logged, MCP and REST answer with the token, refused without"
 docker restart "$name" > /dev/null
-for _ in $(seq 1 60); do
-  curl -fsS "http://127.0.0.1:$port/healthz" > /dev/null 2>&1 && break
-  sleep 1
-done
+wait_ready
 [ "$(docker logs "$name" 2>&1 | grep -c 'new token, shown once')" = 2 ] || fail "a restart logs no new token"
 [ "$(mcp "$token" '{"jsonrpc":"2.0","id":3,"method":"tools/list"}')" = 200 ] || fail "the token still works after a restart"
-echo "restart: no new token, the old one still works"
+check_record
+echo "restart: the existing token and record are retained"
 health=""
 for _ in $(seq 1 90); do
   health=$(docker inspect --format '{{.State.Health.Status}}' "$name")

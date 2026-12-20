@@ -25,6 +25,7 @@ import os
 import re
 import secrets
 import sqlite3
+import stat
 import sys
 import threading
 import time
@@ -82,10 +83,75 @@ def review_at(options: dict) -> str:
     return str(options.get("review_at") or "03:00").strip()
 
 
-def load_options(path: str) -> dict:
+def load_options(path: str | int) -> dict:
     with open(path, encoding="utf-8") as fh:
         doc = json.load(fh)
     return doc if isinstance(doc, dict) else {}
+
+
+def open_service_file(directory: int, name: str) -> int:
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        os.close(fd)
+        raise ValueError(f"Not a regular service file: {name}")
+    return fd
+
+
+def adopt_service_files(directory: int, uid: int, names: tuple[str, ...]) -> None:
+    for name in names:
+        try:
+            info = os.stat(name, dir_fd=directory, follow_symlinks=False)
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError(f"Not a regular service file: {name}")
+        if info.st_uid != uid:
+            fd = open_service_file(directory, name)
+            try:
+                os.fchown(fd, uid, -1)
+            finally:
+                os.close(fd)
+
+
+def share_service_directory(directory: int, gid: int, permissions: int) -> None:
+    info = os.fstat(directory)
+    if info.st_gid != gid:
+        os.fchown(directory, -1, gid)
+    mode = stat.S_IMODE(info.st_mode)
+    shared = mode | permissions
+    if shared != mode:
+        os.fchmod(directory, shared)
+
+
+def service_options(data_dir: str, options_path: str, name: str) -> dict:
+    from pwd import getpwnam
+
+    user = getpwnam(name)
+    if not user.pw_uid or not user.pw_gid or os.path.dirname(options_path) != data_dir:
+        raise ValueError("Expected an unprivileged service user and options in its data directory")
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    data = os.open(data_dir, flags)
+    try:
+        options = load_options(open_service_file(data, os.path.basename(options_path)))
+        adopt_service_files(data, user.pw_uid, ("memory.sqlite", "memory.sqlite-wal", "memory.sqlite-shm", "memory.sqlite-journal", "client_tokens.json", "client_tokens.json.tmp"))
+        with contextlib.suppress(FileExistsError):
+            os.mkdir("exports", 0o700, dir_fd=data)
+        exports = os.open("exports", flags, dir_fd=data)
+        try:
+            # Replace output files by name and retain their existing ownership until then.
+            adopt_service_files(exports, user.pw_uid, ("manifest.json", ".export-pending.json"))
+            share_service_directory(exports, user.pw_gid, stat.S_IRWXG)
+        finally:
+            os.close(exports)
+        # SQLite opens the parent to sync it. The sticky bit protects the Supervisor's options.
+        share_service_directory(data, user.pw_gid, stat.S_ISVTX | stat.S_IRWXG)
+        return options
+    finally:
+        os.close(data)
+        os.setgroups([])
+        os.setgid(user.pw_gid)
+        os.setuid(user.pw_uid)
 
 
 def issue_tokens(clients: list[dict], path: str) -> tuple[list[dict], dict[str, str]]:
@@ -159,7 +225,7 @@ class Auth:
 
 
 def supervisor_token() -> str:
-    """The add-on's own token; a plain-sh run.sh does not export it, s6 keeps it on disk."""
+    """The add-on's own token, carried in the environment by with-contenv."""
     token = os.environ.get("SUPERVISOR_TOKEN", "")
     if not token:
         try:
@@ -624,17 +690,22 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--options", required=True)
     ap.add_argument("--data", required=True)
     ap.add_argument("--port", type=int, default=8765)
+    ap.add_argument("--service-user", help="Drop to this account before starting the add-on server.")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    options = None
     try:
-        app = App(load_options(args.options), args.data)
+        options = service_options(args.data, args.options, args.service_user) if args.service_user else load_options(args.options)
+        app = App(options, args.data)
     except Exception as err:
+        if args.service_user and os.geteuid() == 0:
+            raise
         failure = type(err).__name__
         if isinstance(err, SchemaTooNew):
             schema = err.found
             LOG.error("%s; it is left untouched, and /health reports it. Restore the add-on's own backup, or update to the version that wrote it", err)
         else:
-            schema = stamped(os.path.join(args.data, "memory.sqlite"))
+            schema = stamped(os.path.join(args.data, "memory.sqlite")) if options is not None or not args.service_user else None
             LOG.exception("the add-on could not start; /health reports it as not ready")
         ThreadingHTTPServer(("0.0.0.0", args.port), make_unready_handler(schema, failure)).serve_forever()
         return 1

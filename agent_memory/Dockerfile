@@ -13,7 +13,9 @@ COPY server.py store.py mcp.py filters.py namespaces.py page.py enrich.py embed.
 COPY page.css ./
 COPY airgap-theme ./airgap-theme
 
-RUN python3 -m py_compile server.py store.py mcp.py filters.py namespaces.py page.py enrich.py embed.py review.py
+RUN addgroup -S -g 8765 agent-memory \
+ && adduser -S -D -H -u 8765 -G agent-memory agent-memory \
+ && python3 -m py_compile server.py store.py mcp.py filters.py namespaces.py page.py enrich.py embed.py review.py
 
 COPY run.sh /run.sh
 RUN chmod +x /run.sh
