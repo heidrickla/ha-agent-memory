@@ -234,15 +234,16 @@ def connect(url: str, code: str) -> int:
         for p in todo:
             with settings.held(p.path):
                 text = settings.read(p.path)  # a running agent may have changed it since
+                mode = settings.mode_of(p.path)
                 after = p.set(text, url, token)
                 if p.path not in record["files"]:
                     parent = p.keys[0] not in p.load(text)
-                    record["files"][p.path] = {"entry": p.raw(text), "made_file": text is None, "made_parent": parent, "mode": settings.mode_of(p.path)}
+                    record["files"][p.path] = {"entry": p.raw(text), "made_file": text is None, "made_parent": parent, "mode": mode}
                     save_record(record)
                 if text is not None:
                     settings.back_up(p.path, LABEL)
                 settings.write(p.path, after)
-                written.append((p, text, after))
+                written.append((p, text, after, mode))
         report(found)
         if former[1] and not kept:
             release(*former)
@@ -251,12 +252,12 @@ def connect(url: str, code: str) -> int:
     except BaseException:
         if claimed:
             release(url, token)
-        for p, text, after in written:
+        for p, text, after, mode in written:
             if settings.read(p.path) == after:
                 if text is None:
                     os.remove(p.path)
                 else:
-                    settings.write(p.path, text, settings.mode_of(p.path) or 0o600)
+                    settings.write(p.path, text, mode or 0o600)
         if earlier is None:
             drop_record()
         else:

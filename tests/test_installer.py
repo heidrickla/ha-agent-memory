@@ -358,28 +358,24 @@ def test_a_settings_file_that_does_not_parse_stops_everything_before_a_change(ha
     assert snapshot(home) == before and ha.computers.rows() == []
 
 
-def test_a_failure_halfway_puts_everything_back(ha, home):
+def test_a_failure_halfway_puts_everything_back(ha, home, monkeypatch):
     before = snapshot(home)
-    (home / ".codex").chmod(0o500)  # the second file cannot be replaced
-    try:
-        done = run(home, new_command(ha))
-    finally:
-        (home / ".codex").chmod(0o700)
+    monkeypatch.setattr(ha.auth, "identify", lambda *_: None)  # both files are written, then the app refuses them
+    done = run(home, new_command(ha))
     assert done.returncode == 1 and "undone" in done.stdout, done.stdout
-    assert {n: v for n, v in snapshot(home).items() if ".before-" not in n} == before and ha.computers.rows() == []
+    after = snapshot(home)
+    assert len([n for n in after if ".before-" in n]) == 2, "both files were changed"
+    assert {n: v for n, v in after.items() if ".before-" not in n} == before and ha.computers.rows() == []
 
 
 def test_a_record_that_cannot_be_kept_stops_before_the_code_is_used(ha, home):
+    (home / ".config").write_text("a file where the folder should be")
     before = snapshot(home)
-    (home / ".config").mkdir(exist_ok=True)
-    (home / ".config").chmod(0o500)
     command = new_command(ha)
-    try:
-        done = run(home, command)
-    finally:
-        (home / ".config").chmod(0o700)
-    assert done.returncode == 1 and "cannot be written" in done.stdout and "Traceback" not in done.stderr, done.stdout + done.stderr
-    assert snapshot(home) == before and ha.computers.rows() == []
+    done = run(home, command)
+    assert done.returncode == 1 and "cannot be" in done.stdout and "Traceback" not in done.stderr, done.stdout + done.stderr
+    assert snapshot(home) == before and ha.computers.rows() == [] and ha.codes.current(connect.time.time())
+    (home / ".config").unlink()
     assert run(home, command).returncode == 0, "the code still works"
 
 
@@ -429,7 +425,7 @@ def test_a_linked_settings_file_stays_a_link_and_one_in_git_is_pointed_out(ha, h
 def test_nothing_to_connect_says_so(ha, tmp_path):
     empty = tmp_path / "empty"
     empty.mkdir()
-    env = {"HOME": str(empty), "PATH": "/usr/bin:/bin", "CONNECT_YES": "1"}
+    env = {"HOME": str(empty), "PATH": f"{os.path.dirname(sys.executable)}:/usr/bin:/bin", "CONNECT_YES": "1"}
     done = subprocess.run(["sh", "-c", new_command(ha)], env=env, capture_output=True, text=True, timeout=60)
     assert done.returncode == 1 and "Neither Claude Code nor Codex was found" in done.stdout
 
