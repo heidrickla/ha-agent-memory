@@ -203,7 +203,10 @@ def json_set(path: str, text: str | None, keys: list[str], value: object) -> str
     unit = lead[len(outer) :] if lead and lead.startswith(outer) and len(lead) > len(outer) else "  "
     for key in reversed(keys[found + 1 :]):  # objects that are not there yet
         value = {key: value}
-    dumped = json.dumps(value, ensure_ascii=False, indent=None if lead is None else unit).replace("\n", eol + (lead or ""))
+    dumped = json.dumps(value, ensure_ascii=False, indent=None if lead is None else unit)
+    if any("\ud800" <= c <= "\udfff" for c in dumped):  # half a character pair, which UTF-8 cannot hold, stays an escape
+        dumped = json.dumps(value, indent=None if lead is None else unit)
+    dumped = dumped.replace("\n", eol + (lead or ""))
     if found == len(keys):
         start, stop = next((m[2], m[3]) for m in members if m[0] == keys[-1])
         after = body[:start] + dumped + body[stop:]

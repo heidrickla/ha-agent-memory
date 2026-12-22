@@ -119,6 +119,11 @@ def test_an_entry_made_by_hand_is_put_back_as_it_was():
     assert settings.json_restore("f", after, JSON_KEYS, raw) == text
 
 
+def test_half_a_character_pair_in_an_entry_stays_an_escape():
+    after = settings.json_set("f", CLAUDE, JSON_KEYS, {**ENTRY, "note": "\ud83d"})
+    assert after.encode() and json.loads(after)["mcpServers"]["agent-memory"]["note"] == "\ud83d"
+
+
 @pytest.mark.parametrize("text", ["{", "[1]", '{"a": 1,}', '{"a": 1} // note', '{"a": NaN}', '{"mcpServers": []}', '{"mcpServers": {}, "mcpServers": {}}', "\x00"])
 def test_json_that_does_not_parse_or_has_no_place_for_the_entry_is_refused(text):
     with pytest.raises(settings.Refused):
@@ -318,6 +323,23 @@ def test_a_computer_disconnected_on_the_page_is_refused_and_can_be_connected_aga
     assert old not in (home / ".claude.json").read_text(encoding="utf-8") + (home / ".codex/config.toml").read_text()
     run(home, connect.disconnect_commands(ha.address)["Linux or macOS"])
     assert {n: v for n, v in snapshot(home).items() if ".before-" not in n} == before
+
+
+def test_a_computers_access_goes_to_no_other_app(ha, home, tmp_path):
+    """The command of a second Agent Memory gets an access of its own, and the first one's ends."""
+    run(home, new_command(ha))
+    (tmp_path / "second").mkdir()
+    other = srv.App({}, str(tmp_path / "second"))
+    server = srv.serve(other, 0, host="127.0.0.1")
+    other.address = f"127.0.0.1:{server.server_address[1]}"
+    try:
+        done = run(home, new_command(other))
+        assert done.returncode == 0, done.stdout
+        assert len(other.computers.rows()) == 1 and ha.computers.rows() == []
+        run(home, connect.disconnect_commands(ha.address)["Linux or macOS"])
+        assert other.computers.rows() == [], "the access ends where it is from, whichever app the command came from"
+    finally:
+        server.shutdown()
 
 
 def test_without_an_answer_nothing_changes_and_the_code_is_not_spent(ha, home):

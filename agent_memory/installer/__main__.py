@@ -11,6 +11,7 @@ record (`RECORD`), which a second run reads to repair or update, and a disconnec
 from __future__ import annotations
 
 import contextlib
+import http.client
 import json
 import os
 import shutil
@@ -123,7 +124,7 @@ def call(url: str, body: dict, headers: dict) -> tuple[int, dict]:
             status, raw = reply.status, reply.read()
     except urllib.error.HTTPError as err:
         status, raw = err.code, err.read()
-    except (OSError, ValueError) as err:
+    except (OSError, ValueError, http.client.HTTPException) as err:
         return 0, {"error": str(getattr(err, "reason", err))}
     try:
         doc = json.loads(raw or b"{}")
@@ -197,6 +198,10 @@ def connect(url: str, code: str) -> int:
     found += [p for p in recorded(record) if p.path not in here and p.entry(settings.read(p.path))]
     if not found:
         raise Refused("Neither Claude Code nor Codex was found for this user. Install one, open it once, then run the command again")
+    # Its access is for the app that gave it and is sent to no other.
+    former = (record.get("url", ""), record.get("token", ""))
+    if former[0] != url:
+        record.pop("token", None)
     kept = works(url, record.get("token", ""))
     token = record.get("token", "") if kept else "x" * 43
     texts = {p: settings.read(p.path) for p in found}
@@ -239,9 +244,11 @@ def connect(url: str, code: str) -> int:
                 settings.write(p.path, after)
                 written.append((p, text, after))
         report(found)
+        if former[1] and not kept:
+            release(*former)
         print("Done. Restart any agent that is open, so it reads its settings again.")
         return 0
-    except (Refused, OSError, KeyboardInterrupt):
+    except BaseException:
         if claimed:
             release(url, token)
         for p, text, after in written:
@@ -269,7 +276,7 @@ def report(found: list) -> None:
         print(f"  {p.name}: connected, {count} memory tools")
 
 
-def disconnect(url: str) -> int:
+def disconnect() -> int:
     record = load_record()
     token = record.get("token", "")
     if not token:
@@ -297,7 +304,7 @@ def disconnect(url: str) -> int:
                 os.remove(os.path.realpath(p.path))
             else:
                 settings.write(p.path, after, before["mode"] or 0o600)
-    ended = release(url, token)
+    ended = release(record["url"], token)
     drop_record()
     if not ended:
         print(f"{APP} did not answer, so also press Disconnect for this computer on its Computers page.")
@@ -312,7 +319,7 @@ def main(argv: list[str]) -> int:
         if len(argv) == 3 and argv[0] == "connect":
             return connect(argv[1], argv[2])
         if len(argv) == 2 and argv[0] == "disconnect":
-            return disconnect(argv[1])
+            return disconnect()
         print(__doc__)
         return 2
     except Refused as err:
