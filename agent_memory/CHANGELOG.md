@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Connect a computer with one pasted command. The new Computers page gives a command for Linux, macOS or Windows that shows what it will change, asks, adds the server to Claude Code and Codex and checks the connection. Each computer gets access of its own, is listed with the time it was last seen and can be disconnected alone. A disconnect command takes out exactly what was added.
+- New installs no longer make tokens for two default clients and write them to the log. Existing tokens keep working. If you never changed the `clients` option, `claude-code` and `codex` move to the Computers page, where each can be disconnected.
+
 ## 0.28.0
 
 - The README screenshots are retaken from the current panel with invented data.

@@ -1,6 +1,6 @@
 #!/bin/bash
-# Starts the built image as a fresh install with the default options and checks, from outside:
-# a token per default client is logged once, it authenticates over MCP and REST, a call without
+# Starts the built image with two clients set up by hand and checks, from outside:
+# a token per client is logged once, it authenticates over MCP and REST, a call without
 # one is refused, a restart keeps the token without logging a new one, and the HEALTHCHECK passes.
 # No token is printed.
 set -euo pipefail
@@ -18,23 +18,10 @@ fail() {
   echo "FAIL $*"
   exit 1
 }
-python3 - "$data/options.json" "$(dirname "$0")/../agent_memory/config.yaml" << 'EOF'
-import json, re, sys
-# The defaults a fresh install gets: the options block of config.yaml.
-text = open(sys.argv[2], encoding="utf-8").read()
-block = text[text.index("\noptions:\n") + 1 : text.index("\nschema:\n")]
-clients, cur = [], None
-for line in block.splitlines():
-    m = re.match(r"^    - name: (\S+)$", line)
-    if m:
-        cur = {"name": m.group(1), "scopes": []}
-        clients.append(cur)
-    m = re.match(r"^        - (\w+)$", line)
-    if m and cur is not None:
-        cur["scopes"].append(m.group(1))
-json.dump({"clients": clients, "project_links": [], "namespace_renames": []}, open(sys.argv[1], "w"))
-print("default clients:", [c["name"] for c in clients])
-EOF
+grep -qx '  clients: \[\]' "$(dirname "$0")/../agent_memory/config.yaml" || fail "a fresh install lists no client, so it logs no token"
+# Two clients set up by hand, which are given their tokens in the log.
+scopes='"scopes": ["read", "write", "delete"]'
+echo "{\"clients\": [{\"name\": \"claude-code\", $scopes}, {\"name\": \"codex\", $scopes}], \"project_links\": [], \"namespace_renames\": []}" > "$data/options.json"
 wait_ready() {
   for _ in $(seq 1 60); do
     docker exec "$name" python3 /tmp/agent-memory-check-image.py > /dev/null 2>&1 && return 0
@@ -81,6 +68,17 @@ wait_ready
 [ "$(mcp "$token" '{"jsonrpc":"2.0","id":3,"method":"tools/list"}')" = 200 ] || fail "the token still works after a restart"
 check_record
 echo "restart: the existing token and record are retained"
+# The installer a computer fetches: it runs, and without a code from the page it gets nothing.
+url="http://127.0.0.1:$port"
+home=$(mktemp -d)
+curl -fsS -o "$home/connect.pyz" "$url/connect.pyz" || fail "the image serves the installer"
+curl -fsS "$url/connect?code=0123456789abcdef0123" | grep -qx main || fail "the image serves the script"
+mkdir "$home/.codex"
+if HOME="$home" CODEX_HOME="$home/.codex" CONNECT_YES=1 python3 -I "$home/connect.pyz" connect "$url" 0123456789abcdef0123 > "$home/out"; then fail "a made-up code connects nothing"; fi
+grep -q "already used or is too old" "$home/out" || fail "the installer says why"
+[ -z "$(ls -A "$home/.codex")" ] || fail "a refused computer is left as it was"
+rm -rf "$home"
+echo "connect: the installer runs, a made-up code is refused"
 health=""
 for _ in $(seq 1 90); do
   health=$(docker inspect --format '{{.State.Health.Status}}' "$name")

@@ -187,8 +187,9 @@ def connect(url: str, code: str) -> int:
     texts = {p: settings.read(p.path) for p in found}
     todo = [p for p in found if p.set(texts[p], url, token) != texts[p]]  # refuses a file it cannot edit before asking
     if not todo:
-        print("This computer is already connected; nothing needs changing.")
-        return report(found)
+        print("This computer is already connected, so nothing was changed.")
+        report(found)
+        return 0
     print(f"This connects your agents on this computer to {APP} at {url}.\n\nIt will:")
     for p in todo:
         verb = "add the server to" if p.raw(texts[p]) is None else "update the server entry in"
@@ -220,7 +221,9 @@ def connect(url: str, code: str) -> int:
                     settings.back_up(p.path, LABEL)
                 settings.write(p.path, after)
                 written.append((p, text, after))
-        return report(found)
+        report(found)
+        print("Done. Restart any agent that is open, so it reads its settings again.")
+        return 0
     except (Refused, KeyboardInterrupt):
         for p, text, after in written:
             if settings.read(p.path) == after:
@@ -238,7 +241,7 @@ def connect(url: str, code: str) -> int:
         raise
 
 
-def report(found: list) -> int:
+def report(found: list) -> None:
     """Read each entry back from its file and use it as the agent will."""
     for p in found:
         entry = p.entry(settings.read(p.path))
@@ -246,8 +249,6 @@ def report(found: list) -> int:
         if not count:
             raise Refused(f"{APP} did not accept what {p.path} now holds")
         print(f"  {p.name}: connected, {count} memory tools")
-    print("Done. Restart any agent that is open, so it reads its settings again.")
-    return 0
 
 
 def disconnect(url: str) -> int:

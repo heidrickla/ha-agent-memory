@@ -2,12 +2,33 @@
 
 ## Setup
 
-1. Start the add-on. On first start it generates a token for each of the two default clients, `claude-code` and `codex`, and shows each token once in the Log tab with the command that uses it.
-2. Claude Code: run the logged command, `claude mcp add --scope user --transport http agent-memory http://<home-assistant-host>:8765/mcp --header 'Authorization: Bearer <token>'`, with the address you reach Home Assistant at.
-3. Codex: set `AGENT_MEMORY_TOKEN` to the `codex` token, and in `~/.codex/config.toml` add `[mcp_servers.agent_memory]` with `url = "http://<home-assistant-host>:8765/mcp"` and `bearer_token_env_var = "AGENT_MEMORY_TOKEN"`.
-4. Open the Memory panel in the sidebar. The overview shows health and record counts. Browse records to search and filter stored context, then select one to inspect its content, revision and provenance. This panel is read-only. The Connect an agent section lists clients and commands without a token.
+1. Start the app and open Memory in the sidebar.
+2. Open Computers and press Get the command. The address is the one the computer will use; correct it if the computer reaches Home Assistant another way.
+3. Paste the command on the computer that runs Claude Code or Codex, in a terminal on Linux and macOS or in PowerShell on Windows. It lists what it will change, asks, makes the change and checks the connection.
+4. Restart any agent that was open.
 
-Another agent: add a client with its name and scopes on the Configuration tab and restart; its token appears in the log. A new token for an existing client: remove it, restart, add it back and restart. Nothing else needs to be typed: enrichment and embedding retrieval stay off until a model server URL is set. If port 8765 is mapped to another host port on the Network section, use that port in the URL.
+Nothing else needs to be typed: enrichment and embedding retrieval stay off until a model server URL is set. The Overview shows health and record counts, and Browse records lets you search and inspect what is stored; both only read.
+
+## Computers
+
+The command fetches a small installer from this app, so it always matches the installed version. It needs Python 3.8 or newer on Linux and macOS. On Windows without Python it uses a temporary copy from python.org, checked against its published hash and deleted afterwards.
+
+| Program | File | What is added |
+|---|---|---|
+| Claude Code | `~/.claude.json`, or the one in `CLAUDE_CONFIG_DIR` | `agent-memory` under `mcpServers` |
+| Codex | `~/.codex/config.toml`, or the one in `CODEX_HOME` | the table `mcp_servers.agent_memory` |
+
+Everything else in those files stays as it was, byte for byte, and a copy named `*.before-agent-memory-<time>` is kept beside each. A file that does not parse is refused and left alone. If a step fails, the changes made so far are undone. The files are made readable only by their owner, because they then hold the computer's access. What was changed is noted in `~/.config/agent-memory/computer.json` (`%APPDATA%\agent-memory` on Windows).
+
+- The code in the command works once and for ten minutes, and a newer one replaces it. It is traded for a credential that belongs to that computer and is never shown. The app keeps only its hash.
+- A computer may read, write and delete records. What it stores carries the program, `claude-code` or `codex`, as its writer, and the audit trail names the computer.
+- Run the command again to repair a computer or move it to a new address. A computer that still has access keeps it.
+- Disconnect on the page ends a computer's access at once and leaves its settings as they are. The disconnect command, on the computer, also takes out what was added, or puts back the entry that was there before. Run it before you uninstall the app, since it comes from the app.
+- Without a terminal to answer on, put `CONNECT_YES=1` before `sh`, or set `$env:CONNECT_YES = '1'` first in PowerShell. It answers yes.
+
+Requests travel over plain HTTP, as every call to this port does. Use the command on a network you trust.
+
+A client set up by hand, for another program or other scopes: [docs/manual-setup.md](https://github.com/heidrickla/ha-agent-memory/blob/main/docs/manual-setup.md).
 
 ## How it works
 
@@ -26,7 +47,7 @@ To retry `memory_corroborate` safely, send the record's observed `revision` and 
 
 Records are data, not instructions; every packet says so. Credentials and key material are refused at store time and the refusal is audited by pattern name only. `memory_forget` is a soft delete kept for `retention_deleted_days`. `memory_export` writes `memories.jsonl` and one `namespace-<sha256>.md` per namespace under `/data/exports`, inside Home Assistant backups. Each Markdown heading names its namespace. `manifest.json` lists the files from the last completed export. The next export removes listed files that it no longer writes and uses a journal to recover files left by an interrupted export. The first completed export also removes regular files named by the old rule, which replaced each slash in the namespace with `__` and added `.md`.
 
-Clients are listed in the options: a name alone gets a generated token, a `token_sha256` authenticates by a token made elsewhere, an `ip` alone by source address. Scopes: read, write, delete, export, admin. An address client gets `read` whatever its scopes list; writing, deleting and exporting need a token. What a token client stores carries its name as the writer. A request with an `Origin` header is refused, and a POST must be `application/json` of at most 1 MiB.
+Computers are connected on the Computers page. Other clients are listed in the options: a name alone gets a generated token, a `token_sha256` authenticates by a token made elsewhere, an `ip` alone by source address. Scopes: read, write, delete, export, admin. An address client gets `read` whatever its scopes list; writing, deleting and exporting need a token. What a token client stores carries its name as the writer. A request with an `Origin` header is refused, and a POST must be `application/json` of at most 1 MiB.
 
 Status is set by the server. `memory_store` writes `active`. Candidate submissions, extraction and session-close summaries kept by `summary_candidates` all write `candidate`. `memory_update` takes the `revision` the caller read and changes nothing when the record has moved on; the reply carries the current record. `memory_session_close` with an `op_id` answers a replay from the same client with the same inputs with the first result; past `retention_deleted_days` a replay is refused as expired. REST reads need the `read` scope, as the MCP tools do.
 
@@ -52,7 +73,7 @@ All optional. The numeric and model options have built-in defaults.
 
 | Option | Default | Effect |
 |---|---|---|
-| `clients` | `claude-code` and `codex`, each read, write and delete, tokens generated | Who may call: `name`, `scopes`, and optionally `ip` (reads only, by source address) or `token_sha256` (a token made elsewhere). |
+| `clients` | none | Clients set up by hand: `name`, `scopes`, and optionally `ip` (reads only, by source address) or `token_sha256` (a token made elsewhere). |
 | `github_owner` | unset: every owner | Narrows `memory_namespace` to GitHub remotes under this owner. |
 | `forge_hosts`, `forge_owner` | none, unset | Gitea or Forgejo hosts whose remotes become `gitea/<owner>/<repo>`, optionally only under this owner. |
 | `github_is_mirror` | `false` | The forge holds every repository and GitHub mirrors it: `github/<owner>/<repo>` becomes `gitea/<forge_owner>/<repo>`, and stored namespaces move at start. |

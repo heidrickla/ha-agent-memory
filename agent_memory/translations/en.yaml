@@ -1,7 +1,7 @@
 configuration:
   clients:
     name: Clients
-    description: Who may call. A client listed by name alone gets a token the add-on generates and shows once in its log; remove it and add it back for a new one. token_sha256 is a token made elsewhere; ip alone reads by source address.
+    description: Clients set up by hand; the Computers page in the Memory panel connects Claude Code and Codex without this. A client listed by name alone gets a token the add-on generates and shows once in its log; remove it and add it back for a new one. token_sha256 is a token made elsewhere; ip alone reads by source address.
     fields:
       name:
         name: Name

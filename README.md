@@ -14,30 +14,23 @@ Add the repository with the first button, then open, install and start Agent Mem
 | Requirement | What to use |
 |---|---|
 | Home Assistant | Home Assistant OS or Supervised on amd64 or aarch64 |
-| Agent | An MCP client that supports streamable HTTP |
+| Agent | Claude Code or Codex, or another MCP client that supports streamable HTTP |
 | Network | The client can reach your Home Assistant host on the app's published port, 8765 by default |
 | Optional | An Ollama or OpenAI-compatible model server for enrichment, and an OpenAI-compatible encoder for semantic search |
 
-## Connect a client
+## Connect a computer
 
-On first start, the Log tab shows a token once for each default client, `claude-code` and `codex`. Use the token for the client you are configuring.
+1. Open Memory in the sidebar, then Computers, and press Get the command.
+2. Paste the command on the computer that runs Claude Code or Codex. There is one for Linux and macOS and one for PowerShell on Windows.
+3. Read what it will change and press Enter. It adds the server to the settings of each program it finds, checks that the connection works and says so.
 
-- Claude Code. Run the command shown in the log, using the address you reach Home Assistant at.
-- Codex. Set the `AGENT_MEMORY_TOKEN` environment variable to the Codex token. Add the following to `~/.codex/config.toml` and restart Codex.
+Restart any agent that was open. The computer is then in the list on the Computers page with the time it was last seen, and Disconnect there ends its access at once.
 
-```toml
-[mcp_servers.agent_memory]
-url = "http://homeassistant.local:8765/mcp"
-bearer_token_env_var = "AGENT_MEMORY_TOKEN"
-```
+The command works once, for ten minutes. Linux and macOS need Python 3.8 or newer. Run the command again to repair a computer that is already connected. To take everything out again, run the disconnect command from the same page.
 
-Replace `homeassistant.local` with the name or address the agent can reach. If you mapped port 8765 to another port under Network, use that port in the URL. Check the service from the same client host.
+If the command cannot reach the app, check the address on the Computers page and the port under Network on the app's Configuration tab, then try `curl http://homeassistant.local:8765/health` from that computer. A ready store answers with `"ready":true`.
 
-```sh
-curl http://homeassistant.local:8765/health
-```
-
-A ready store returns `"status":"ok"` and `"ready":true`. If the client cannot connect, compare its host and port with the Network tab. The Memory sidebar panel lists configured clients and their setup commands.
+Another MCP client, or a setup without the command, is described in [Set a client up by hand](docs/manual-setup.md).
 
 ## Example
 
@@ -47,15 +40,16 @@ Open an agent session in a repository and ask it to use Agent Memory before chan
 
 - Repository, shared project, topic and global scopes. GitHub and Forge namespaces can map together when GitHub mirrors the Forge. Hubs can search across repositories.
 - Full-text search on SQLite and optional semantic ranking. Bootstrap lists record titles and short IDs. Task context returns a bounded packet, while standing questions keep a sourced answer available for reuse.
-- Scoped client access, revision-checked writes, supersession and an audit trail. Evidence and anchor checks record when a source supports a claim or stops resolving. Exports stay with the app's data.
+- A credential for each computer that can be ended alone, scoped client access, revision-checked writes, supersession and an audit trail. Evidence and anchor checks record when a source supports a claim or stops resolving. Exports stay with the app's data.
 - Candidate submission and review, optional extraction from session notes, and optional model-assisted review and standing answers. Review the candidate queue before promoting an item to active memory.
-- A read-only Home Assistant panel with service health, model status, maintenance, namespaces, recent activity and a record browser. Search, filter and inspect a record's revision and provenance in the sidebar.
+- A Home Assistant panel with service health, model status, maintenance, namespaces, recent activity and a record browser. Search, filter and inspect a record's revision and provenance in the sidebar.
 
 ![The Memory record browser showing sample records and selected-record provenance](docs/images/agent-memory-browser-review.png)
 
 ## Documentation
 
-- [Client setup and app options](agent_memory/DOCS.md)
+- [App options and how it works](agent_memory/DOCS.md)
+- [Set a client up by hand](docs/manual-setup.md)
 - [How agents share memory](docs/shared-memory.md)
 - [API, records and model routing reference](docs/reference.md)
 - [Development and checks](docs/development.md)
