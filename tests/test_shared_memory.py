@@ -230,8 +230,8 @@ def test_a_token_client_is_named_by_the_server_and_an_address_client_only_reads(
     rid = out["stored"]["id"]
     err, _ = tool(base, "memory_corroborate", {"id": rid, "quote": "seen again", "agent": "codex"}, TOKEN)
     assert not err and app.store.evidence(rid)[0]["agent"] == "claude"
-    assert srv.Auth(OPTIONS["clients"]).identify(f"Bearer {TOKEN}", "10.0.0.9") == ("claude", {"read", "write"}, True)
-    assert srv.Auth(OPTIONS["clients"]).identify(None, "127.0.0.1") == ("desktop", {"read"}, False)
+    assert srv.Auth(OPTIONS["clients"], app.computers).identify(f"Bearer {TOKEN}", "10.0.0.9") == ("claude", {"read", "write"}, True)
+    assert srv.Auth(OPTIONS["clients"], app.computers).identify(None, "127.0.0.1") == ("desktop", {"read"}, False)
 
 
 # ------------------------------------------------------------------ 2. session summaries

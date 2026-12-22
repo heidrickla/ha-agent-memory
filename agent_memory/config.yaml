@@ -17,20 +17,11 @@ homeassistant_api: true
 ingress_port: 8765
 panel_icon: mdi:brain
 panel_title: Memory
-# A client listed by name alone gets a token the add-on generates at start and logs once.
-# Every other option is optional; its default is in the code and in translations/en.yaml.
+# Computers are connected on the panel's Computers page. A client listed here by name alone gets a token the
+# add-on generates at start and logs once. Every other option is optional; its default is in the code and in
+# translations/en.yaml.
 options:
-  clients:
-    - name: claude-code
-      scopes:
-        - read
-        - write
-        - delete
-    - name: codex
-      scopes:
-        - read
-        - write
-        - delete
+  clients: []
   project_links: []
   namespace_renames: []
 schema:

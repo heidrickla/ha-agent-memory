@@ -93,8 +93,8 @@ def test_the_log_shows_each_new_token_once_with_the_commands(tmp_path, caplog, m
 
 def test_the_page_says_how_to_connect_and_shows_no_token(tmp_path):
     app = srv.App(DEFAULTS, str(tmp_path))
-    html = page.render(app.panel_data("ha.example"))
-    assert "Connect an agent" in html and "http://ha.example:8765/mcp" in html
+    html = page.render(app.panel_data(overview=False), computers=app.computers_data("ha.example", False, app.health()["checked_at"]))
+    assert "Connect a computer" in html and "http://ha.example:8765/mcp" in html
     assert "generated token" in html
     for token in app.issued.values():
         assert token not in html
@@ -127,7 +127,7 @@ def test_without_owners_a_remote_maps_under_its_own_owner_and_no_forge_is_assume
 def test_every_place_the_version_is_written_agrees():
     config = re.search(r'^version: "([^"]+)"$', (ROOT / "agent_memory" / "config.yaml").read_text(encoding="utf-8"), re.M).group(1)
     pyproject = re.search(r'^version = "([^"]+)"$', (ROOT / "pyproject.toml").read_text(encoding="utf-8"), re.M).group(1)
-    changelog = re.search(r"^## (\S+)$", (ROOT / "agent_memory" / "CHANGELOG.md").read_text(encoding="utf-8"), re.M).group(1)
+    changelog = re.search(r"^## (\d\S*)$", (ROOT / "agent_memory" / "CHANGELOG.md").read_text(encoding="utf-8"), re.M).group(1)
     assert config == pyproject == changelog == mcp.VERSION
     assert srv.make_handler(None).server_version == f"agent-memory/{mcp.VERSION}"
 

@@ -5,8 +5,8 @@
 One HTTP server carries three things: the MCP endpoint (`POST /mcp`, JSON-RPC over
 streamable HTTP with JSON responses), a REST mirror of the same tools (`/api/...`) for
 scripts, and the admin page plus `/health`. Clients authenticate by a bearer token whose
-sha256 is in the options, or by source address for clients listed with an `ip`; each
-client carries scopes (read, write, delete, export, admin). A client known by address alone gets
+sha256 is in the options, by the credential a connected computer was given (connect.py), or by
+source address for clients listed with an `ip`; each client carries scopes (read, write, delete, export, admin). A client known by address alone gets
 `read` at most. A client with a token is identified by name: what it writes carries that name as
 `agent`, whatever the request says. A request with an `Origin` header is refused, and a POST must
 be `application/json` of at most `MAX_BODY` bytes. Standard library only.
@@ -33,9 +33,10 @@ import urllib.request
 from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import connect
 import embed
 import enrich
 import mcp
@@ -60,7 +61,14 @@ REST_GET = {
 }
 # A caller known by address alone is any process on that host, or a page in its browser: it reads only.
 ADDRESS_SCOPES = frozenset({"read"})
+# What the add-on keeps in /data; the service account owns each.
+SERVICE_FILES = (
+    *("memory.sqlite", "memory.sqlite-wal", "memory.sqlite-shm", "memory.sqlite-journal"),
+    *("client_tokens.json", "client_tokens.json.tmp", "computers.json", "computers.json.tmp"),
+)
 MAX_BODY = 1 << 20  # bytes in one POST body
+MAX_FORM = 4096  # bytes in one form the page posts
+ADDRESS_RE = re.compile(r"(?:[A-Za-z0-9._-]{1,253}|\[[0-9A-Fa-f:]{2,39}\])(?::[0-9]{1,5})?")
 
 
 def rest_arguments(path: str, one: dict[str, str]) -> dict:
@@ -134,7 +142,11 @@ def service_options(data_dir: str, options_path: str, name: str) -> dict:
     data = os.open(data_dir, flags)
     try:
         options = load_options(open_service_file(data, os.path.basename(options_path)))
-        adopt_service_files(data, user.pw_uid, ("memory.sqlite", "memory.sqlite-wal", "memory.sqlite-shm", "memory.sqlite-journal", "client_tokens.json", "client_tokens.json.tmp"))
+        adopt_service_files(
+            data,
+            user.pw_uid,
+            ("memory.sqlite", "memory.sqlite-wal", "memory.sqlite-shm", "memory.sqlite-journal", "client_tokens.json", "client_tokens.json.tmp", "computers.json", "computers.json.tmp"),
+        )
         with contextlib.suppress(FileExistsError):
             os.mkdir("exports", 0o700, dir_fd=data)
         exports = os.open("exports", flags, dir_fd=data)
@@ -154,27 +166,27 @@ def service_options(data_dir: str, options_path: str, name: str) -> dict:
         os.setuid(user.pw_uid)
 
 
+def kept_hashes(path: str) -> dict[str, str]:
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return {name: digest for name, digest in json.load(fh).items() if isinstance(digest, str)}
+    except FileNotFoundError:
+        return {}
+
+
 def issue_tokens(clients: list[dict], path: str) -> tuple[list[dict], dict[str, str]]:
     """Clients listed by name alone get a token the add-on generates: (the clients with each hash filled in,
     the tokens generated now). Only hashes are kept in `path`; a name dropped from the options loses its token,
     so removing a client and adding it back issues a new one."""
-    try:
-        with open(path, encoding="utf-8") as fh:
-            kept = json.load(fh)
-    except FileNotFoundError:
-        kept = {}
+    kept = kept_hashes(path)
     named = {c["name"] for c in clients if not c.get("ip") and not c.get("token_sha256")}
-    hashes = {n: h for n, h in kept.items() if n in named and isinstance(h, str)}
+    hashes = {n: h for n, h in kept.items() if n in named}
     issued: dict[str, str] = {}
     for name in sorted(named - hashes.keys()):
         issued[name] = secrets.token_urlsafe(32)
         hashes[name] = hashlib.sha256(issued[name].encode()).hexdigest()
     if hashes != kept:
-        tmp = path + ".tmp"
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(hashes, fh)
-        os.replace(tmp, path)
+        connect.write_private(path, hashes)
     filled = [{**c, "token_sha256": hashes[c["name"]]} if c["name"] in named else c for c in clients]
     return filled, issued
 
@@ -202,11 +214,12 @@ def token_notice(name: str, token: str) -> list[str]:
 
 
 class Auth:
-    def __init__(self, clients: list[dict]):
+    def __init__(self, clients: list[dict], computers: connect.Computers):
         self.clients = clients or []
+        self.computers = computers
 
     def identify(self, header: str | None, peer_ip: str) -> tuple[str, set[str], bool] | None:
-        """(name, scopes, by_token). A bearer token must match a client's hash; with no token, a client
+        """(name, scopes, by_token). A bearer token must match the hash of a client or a computer; with no token, a client
         listed by `ip` alone matches the source address and gets ADDRESS_SCOPES at most. An unknown token
         never falls back to the address."""
         token = ""
@@ -217,7 +230,8 @@ class Auth:
             for c in self.clients:
                 if c.get("token_sha256") and hmac.compare_digest(c["token_sha256"].lower(), digest):
                     return c["name"], set(c.get("scopes") or ["read"]), True
-            return None
+            computer = self.computers.identify(digest)
+            return (computer, set(connect.SCOPES), True) if computer else None
         for c in self.clients:
             if c.get("ip") and c["ip"] == peer_ip and not c.get("token_sha256"):
                 return c["name"], set(c.get("scopes") or ["read"]) & ADDRESS_SCOPES, False
@@ -236,13 +250,38 @@ def supervisor_token() -> str:
     return token
 
 
-def ha_entity_ids() -> set[str]:
+def supervisor_get(path: str, timeout: float):
     token = supervisor_token()
     if not token:
         raise RuntimeError("no Supervisor token")
-    req = urllib.request.Request("http://supervisor/core/api/states", headers={"Authorization": f"Bearer {token}"})
-    with urllib.request.urlopen(req, timeout=60) as resp:
-        return {s["entity_id"] for s in json.loads(resp.read())}
+    req = urllib.request.Request(f"http://supervisor{path}", headers={"Authorization": f"Bearer {token}"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read())
+
+
+def ha_entity_ids() -> set[str]:
+    return {s["entity_id"] for s in supervisor_get("/core/api/states", 60)}
+
+
+def published_port() -> int | None:
+    """The host port Home Assistant maps to this add-on's 8765; None when the person turned it off."""
+    try:
+        return supervisor_get("/addons/self/info", 5)["data"]["network"]["8765/tcp"]
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError):
+        return 8765
+
+
+def local_host(browser: str) -> str:
+    """The name to suggest for reaching Home Assistant on the local network: the one in the browser, unless that is
+    Home Assistant's address from outside, where this port does not answer."""
+    try:
+        config = supervisor_get("/core/api/config", 5)
+        outside, inside = (urlsplit(config.get(key) or "").hostname or "" for key in ("external_url", "internal_url"))
+    except (OSError, RuntimeError, ValueError, AttributeError):
+        outside = inside = ""
+    if browser and browser != outside and not browser.endswith(".ui.nabu.casa"):
+        return browser
+    return inside or "homeassistant.local"
 
 
 class App:
@@ -260,9 +299,14 @@ class App:
             LOG.info("namespace %s -> %s: %s", move["from"], move["to"], move)
         self.memory.entity_ids = ha_entity_ids
         listed = options.get("clients") or []
-        clients, self.issued = issue_tokens(listed, os.path.join(data_dir, "client_tokens.json"))
+        tokens = os.path.join(data_dir, "client_tokens.json")
+        self.codes = connect.Codes()
+        self.computers = connect.Computers(os.path.join(data_dir, "computers.json"))
+        if self.computers.first_start:
+            self.computers.adopt({name: digest for name, digest in kept_hashes(tokens).items() if name not in {c["name"] for c in listed}})
+        clients, self.issued = issue_tokens(listed, tokens)
         self.generated = [c["name"] for c in listed if not c.get("ip") and not c.get("token_sha256")]
-        self.auth = Auth(clients)
+        self.auth = Auth(clients, self.computers)
         self.export_dir = os.path.join(data_dir, "exports")
         self.worker = enrich.Worker(self.store, options)
         # Embedding retrieval, when embed_url is set; search falls back to FTS whenever it cannot use it.
@@ -360,12 +404,14 @@ class App:
             if doc["status"] == "error":
                 return unavailable(doc)
             if query is None:
-                return page.render(self.panel_data(host, doc))
+                return page.render(self.panel_data(doc))
+            if query.get("view") == ["computers"]:
+                return page.render(self.panel_data(doc, overview=False), computers=self.computers_data(host, "bad" in query, doc["checked_at"]))
             try:
                 browser = self.browser_data(query)
             except ValueError:
                 return None
-            return page.render(self.panel_data(host, doc, overview=False), browser)
+            return page.render(self.panel_data(doc, overview=False), browser)
 
         return self.guarded(render, fallback=unavailable)
 
@@ -385,17 +431,39 @@ class App:
         generated = set(self.generated)
         return [{"name": c.get("name"), "by": "generated token" if c.get("name") in generated else "token" if c.get("token_sha256") else "address"} for c in self.auth.clients]
 
-    def panel_data(self, host: str = "", health: dict | None = None, *, overview: bool = True) -> dict:
-        """`host` is the name the browser used for Home Assistant, from the ingress proxy's forwarded headers.
-        `health` is the document the page shows; `panel_html` passes the one `guarded` made."""
+    def panel_data(self, health: dict | None = None, *, overview: bool = True) -> dict:
+        """`health` is the document the page shows; `panel_html` passes the one `guarded` made."""
         health = self.guarded(lambda doc: doc) if health is None else health
         now = dt.datetime.fromisoformat(health["checked_at"])
         data = {"now": now, "health": health}
         if not overview:
             return data
         since = (now - dt.timedelta(hours=24)).isoformat(timespec="seconds")
-        connect = {"url": mcp_url(host), "clients": self.client_rows()}
-        return {**data, "counts": self.store.panel_counts(since), "audit": self.audit_tail(), "unused": self.store.unused_at(now), "connect": connect}
+        return {**data, "counts": self.store.panel_counts(since), "audit": self.audit_tail(), "unused": self.store.unused_at(now)}
+
+    def computers_data(self, host: str, bad_address: bool, now: str) -> dict:
+        """The Computers page. `host` is the name the browser used for Home Assistant, from the ingress proxy's
+        forwarded headers. The one-time code is the only secret here; a credential is never shown."""
+        port, code = published_port(), self.codes.current(dt.datetime.fromisoformat(now).timestamp())
+        named = local_host(host)
+        address = self.codes.address if code else f"{f'[{named}]' if ':' in named else named}:{port}"
+        data = {"rows": self.computers.rows(), "clients": self.client_rows(), "address": address, "port_off": port is None, "bad_address": bad_address, "minutes": connect.CODE_MINUTES}
+        if code:
+            data.update(until=code[1], connect=connect.connect_commands(address, code[0]))
+        return {**data, "disconnect": connect.disconnect_commands(address)}
+
+    def computers_form(self, action: str, form: dict[str, str]) -> bool:
+        """What the Computers page posts; False when the form does not hold what it should."""
+        if action == "new":
+            address = form.get("address", "").strip().removeprefix("http://").rstrip("/")
+            if not ADDRESS_RE.fullmatch(address):
+                return False
+            self.codes.new(address if re.search(r":[0-9]+$", address) else f"{address}:{published_port() or 8765}")
+            return True
+        name = self.computers.remove(key=form.get("id", "")) if action == "disconnect" else None
+        if name:
+            self.store.audit(name, "disconnected", detail="on the page")
+        return action == "disconnect"
 
     def browser_data(self, query: dict[str, list[str]]) -> dict:
         """Read-only, bounded record review for an authenticated Home Assistant ingress request."""
@@ -546,13 +614,13 @@ def make_handler(app: App):
                     return
                 query = parse_qs(urlsplit(self.path).query)
                 view = query.get("view", ["overview"])[0]
-                if view == "browse" and not self._trusted_ingress():
+                if view in ("browse", "computers") and not self._trusted_ingress():
                     self._send(404, b"not found\n", "text/plain; charset=utf-8")
                     return
-                if view not in ("overview", "browse"):
+                if view not in ("overview", "browse", "computers"):
                     self._send(404, b"not found\n", "text/plain; charset=utf-8")
                     return
-                html = app.panel_html(forwarded_host(self.headers.get("X-Forwarded-Host")), query if view == "browse" else None)
+                html = app.panel_html(forwarded_host(self.headers.get("X-Forwarded-Host")), query if view != "overview" else None)
                 if html is None:
                     self._send(400, b"invalid browser filter\n", "text/plain; charset=utf-8")
                     return
@@ -560,6 +628,10 @@ def make_handler(app: App):
             elif path in THEME_FILES and self._ingress():
                 name, ctype = THEME_FILES[path]
                 self._send(200, (THEME_DIR / name).read_bytes(), ctype)
+            elif path in ("/connect", "/connect.ps1", "/disconnect", "/disconnect.ps1"):
+                self._installer(path)
+            elif path == "/connect.pyz":
+                self._send(200, connect.payload(), "application/zip")
             elif path == "/mcp":
                 self._send(405, b"", extra={"Allow": "POST"})
             elif path.startswith("/api/"):
@@ -574,6 +646,57 @@ def make_handler(app: App):
                 self._api_get(path, parse_qs(urlsplit(self.path).query), ident)
             else:
                 self._send(404, b"not found\n", "text/plain; charset=utf-8")
+
+        def _installer(self, path: str) -> None:
+            """The script the pasted command runs. It says nothing about the code: only a claim tries one."""
+            host = self.headers.get("Host") or ""
+            code = parse_qs(urlsplit(self.path).query).get("code", [""])[0]
+            action = path.removeprefix("/").removesuffix(".ps1")
+            if not ADDRESS_RE.fullmatch(host) or (action == "connect" and not connect.CODE_RE.fullmatch(code)):
+                self._send(400, b"copy the whole command from the Computers page\n", "text/plain; charset=utf-8")
+                return
+            text = connect.script(path.endswith(".ps1"), f"http://{host}", action, code if action == "connect" else "")
+            self._send(200, text.encode(), "text/plain; charset=utf-8")
+
+        def _claim(self) -> None:
+            """Trade the one-time code for this computer's own credential."""
+            try:
+                body = self._body()
+                code, name = str(body["code"]), str(body["name"])
+            except (ValueError, KeyError, TypeError):
+                self._json(400, {"error": "code and name are needed"})
+                return
+            refused = app.codes.take(code)
+            if refused:
+                app.denied += 1
+                app.store.audit(self.client_address[0], "denied", detail="/connect/claim")
+                self._json(403, {"error": refused})
+                return
+            name, token = app.computers.add(name, {c["name"] for c in app.auth.clients})
+            app.store.audit(name, "connected", detail=self.client_address[0])
+            self._json(200, {"name": name, "token": token})
+
+        def _release(self) -> None:
+            """A computer ends its own access, with the credential it ends."""
+            token = (self.headers.get("Authorization") or "").removeprefix("Bearer ").strip()
+            name = app.computers.remove(digest=hashlib.sha256(token.encode()).hexdigest())
+            if name:
+                app.store.audit(name, "disconnected", detail="on the computer")
+            self._json(200 if name else 401, {"disconnected": name})
+
+        def _page_form(self, action: str) -> None:
+            """A form on the ingress page. Home Assistant's ingress session cookie is SameSite=Strict, so another
+            site cannot post one."""
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                length = -1
+            if not self._trusted_ingress() or not 0 <= length <= MAX_FORM:
+                self._send(404, b"not found\n", "text/plain; charset=utf-8")
+                return
+            form = {k: v[0] for k, v in parse_qs(self.rfile.read(length).decode("utf-8", "replace")).items()}
+            done = app.computers_form(action, form)
+            self._send(303, b"", extra={"Location": "../?" + urlencode({"view": "computers", **({} if done else {"bad": 1})})})
 
         def _api_get(self, path: str, q: dict, ident: tuple[str, set[str], bool]) -> None:
             name, scopes, verified = ident
@@ -597,9 +720,18 @@ def make_handler(app: App):
         def do_POST(self):
             app.count_request()
             path = urlsplit(self.path).path
+            if path.startswith("/computers/"):
+                self._page_form(path.removeprefix("/computers/"))
+                return
             refusal = self._refusal(post=True)
             if refusal:
                 self._json(refusal[0], {"error": refusal[1]})
+                return
+            if path == "/connect/claim":
+                self._claim()
+                return
+            if path == "/connect/release":
+                self._release()
                 return
             ident = self._client()
             if not ident:
@@ -722,8 +854,8 @@ def main(argv: list[str] | None = None) -> int:
     for name, token in app.issued.items():
         for line in token_notice(name, token):
             LOG.info("%s", line)
-    if not app.auth.clients:
-        LOG.warning("no clients are configured: add one to the clients option by name, and the add-on generates its token at the next start")
+    if not app.auth.clients and not app.computers.rows():
+        LOG.info("no computer is connected yet: open the Memory page in the sidebar, then Computers")
     try:
         while True:
             time.sleep(3600)

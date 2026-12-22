@@ -142,7 +142,7 @@ def test_an_address_client_reads_and_never_writes_deletes_or_exports(http):
         status, body = raw(base, "/mcp", {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}})
         assert status == 200 and json.loads(body)["result"]["isError"] is True, name
     assert count_memories(app) == 1 and app.store.get(rid)["status"] == "active"
-    assert srv.Auth([{"name": "desk", "ip": "10.0.0.9", "scopes": ["admin"]}]).identify(None, "10.0.0.9") == ("desk", set(), False)
+    assert srv.Auth([{"name": "desk", "ip": "10.0.0.9", "scopes": ["admin"]}], app.computers).identify(None, "10.0.0.9") == ("desk", set(), False)
 
 
 def test_a_request_carrying_an_origin_is_refused_with_or_without_a_token(http):

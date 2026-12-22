@@ -59,6 +59,12 @@ summary { cursor: pointer; color: var(--dim); font-size: var(--fs-md); min-heigh
 .filterbar { display: grid; grid-template-columns: minmax(170px, 1fr) repeat(3, minmax(130px, .45fr)) auto; gap: 9px; margin-bottom: var(--sp-3); }
 .filterbar > * { min-height: 44px; }
 .scopebar .btns { margin-left: auto; }
+.command { display: grid; gap: 5px; margin: 0 0 var(--sp-3); color: var(--dim); }
+.commandline { display: flex; gap: var(--sp-2); }
+.commandline button, .connectform button { flex: none; min-height: 40px; }
+.connectform { display: grid; grid-template-columns: minmax(0, 360px) auto; gap: 5px var(--sp-2); justify-content: start; margin-top: var(--sp-3); }
+.connectform label { grid-column: 1 / -1; color: var(--dim); }
+td form { margin: 0; text-align: right; }
 .grid { margin-bottom: var(--sp-4); }
 .browse { align-items: start; }
 .listcard { padding: 0; }

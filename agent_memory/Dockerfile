@@ -9,13 +9,15 @@ RUN apk add --no-cache python3=3.14.11-r0 ca-certificates=20261020-r0 \
  && python3 -c "import http.server, sqlite3, ssl, urllib.request; sqlite3.connect(':memory:').execute('create virtual table t using fts5(x)'); print('python ok')"
 
 WORKDIR /opt/agent_memory
-COPY server.py store.py mcp.py filters.py namespaces.py page.py enrich.py embed.py review.py ./
+COPY server.py connect.py store.py mcp.py filters.py namespaces.py page.py enrich.py embed.py review.py ./
 COPY page.css ./
 COPY airgap-theme ./airgap-theme
+# What a connected computer fetches and runs; it is not imported here.
+COPY installer ./installer
 
 RUN addgroup -S -g 8765 agent-memory \
  && adduser -S -D -H -u 8765 -G agent-memory agent-memory \
- && python3 -m py_compile server.py store.py mcp.py filters.py namespaces.py page.py enrich.py embed.py review.py
+ && python3 -m py_compile server.py connect.py store.py mcp.py filters.py namespaces.py page.py enrich.py embed.py review.py
 
 COPY run.sh /run.sh
 RUN chmod +x /run.sh

@@ -1,4 +1,4 @@
-"""The ingress page: server-rendered overview and read-only record browser.
+"""The ingress page: server-rendered overview, read-only record browser, and the computers that are connected.
 
 `render` takes plain data (`App.panel_data`), so the page is testable without a server. Colour always travels
 with a text label or a tooltip; the status colours are reserved for state, the series colours for identity.
@@ -402,23 +402,76 @@ def unused_card(d: dict[str, Any]) -> str:
     )
 
 
-def connect_card(d: dict[str, Any]) -> str:
-    """Each client and how it authenticates, and what an agent needs to connect. No token is shown here:
-    a generated one appears once, in the add-on's log."""
-    c = d.get("connect")
-    if not c:
-        return ""
-    url = esc(c.get("url"))
-    by = {"generated token": "teal", "token": "cyan", "address": "idle"}
-    rows = "".join(f"<div class=row>{chip(by.get(r['by'], 'idle'), esc(r['name']))}<span class='small dim'>{esc(r['by'])}</span></div>" for r in c.get("clients") or [])
-    steps = (
-        f"<p class=small>MCP endpoint <code>{url}</code></p>"
-        "<p class='small dim'>A client listed by name alone gets a token the add-on generates at start; the token is shown once, in the add-on's log, with the command for each agent. "
-        "To issue a new one, remove the client, restart, add it back and restart again.</p>"
-        f"<p class=small>Claude Code: <code>claude mcp add --scope user --transport http agent-memory {url} --header 'Authorization: Bearer &lt;token&gt;'</code></p>"
-        f'<p class=small>Codex, <code>~/.codex/config.toml</code>: <code>[mcp_servers.agent_memory]</code> with <code>url = "{url}"</code> and <code>bearer_token_env_var = "AGENT_MEMORY_TOKEN"</code>, the token in that variable.</p>'
+COPY = """<script>
+document.addEventListener("click", (event) => {
+  const button = event.target.closest("[data-copy]");
+  if (!button) return;
+  const field = button.previousElementSibling;
+  field.select();
+  // navigator.clipboard is absent on a page served over plain http.
+  button.textContent = document.execCommand("copy") ? "Copied" : "Press Ctrl+C";
+});
+</script>"""
+
+
+def commands(lines: dict[str, str]) -> str:
+    return "".join(
+        f"<label class=command><span class=small>{esc(system)}</span><span class=commandline><input class=mono type=text readonly value='{esc(line)}'>"
+        "<button class=ghost type=button data-copy>Copy</button></span></label>"
+        for system, line in lines.items()
     )
-    return "<section class='card'><details><summary>Connect an agent</summary>" + f"<div class=list>{rows or '<p class=empty>No clients configured.</p>'}</div>{steps}" + "</details></section>"
+
+
+def computers_view(d: dict[str, Any], c: dict[str, Any]) -> str:
+    """Connect a computer, the computers connected so far, and the clients set up by hand."""
+    now = d["now"]
+
+    def stamp(ts: float | None) -> str | None:
+        return dt.datetime.fromtimestamp(ts, dt.UTC).isoformat() if ts else None
+
+    warning = ""
+    if c["port_off"]:
+        warning = "<p class='banner stale'>Port 8765 is turned off, so no computer can reach Agent Memory. Give it a port on the app's Configuration tab, under Network, then restart the app.</p>"
+    elif c["bad_address"]:
+        warning = "<p class='banner stale'>That is not an address. Use a name or an IP address, for example 192.168.1.10.</p>"
+    if c.get("connect"):
+        step = (
+            f"<p>Paste this on the computer. It shows what it will change and asks first. It works once, until {esc(local(stamp(c['until']), '%H:%M'))}.</p>"
+            f"{commands(c['connect'])}<p class='small dim'>Reload this page afterwards to see the computer in the list.</p>"
+        )
+    else:
+        step = "<p>One command connects Claude Code and Codex on a computer to this memory. Get it here, then paste it on that computer.</p>"
+    start = (
+        f"{warning}{step}<form class=connectform method=post action='computers/new'><label class=small for=address>Home Assistant's address on your network</label>"
+        f"<input id=address name=address value='{esc(c['address'])}' maxlength=260 required>"
+        f"<button class={'ghost' if c.get('connect') else 'primary'} type=submit>{'Get a new command' if c.get('connect') else 'Get the command'}</button></form>"
+    )
+    rows = "".join(
+        f"<tr><td>{esc(r['name'])}{' <span class=dim>(set up by hand)</span>' if r.get('by_hand') else ''}</td>"
+        f"<td title='{esc(local(stamp(r['connected'])))}'>{ago(stamp(r['connected']), now) if r['connected'] else '-'}</td>"
+        f"<td title='{esc(local(stamp(r['seen'])))}'>{ago(stamp(r['seen']), now)}</td>"
+        f"<td><form method=post action='computers/disconnect'><input type=hidden name=id value='{esc(r['id'])}'><button class=ghost type=submit>Disconnect</button></form></td></tr>"
+        for r in c["rows"]
+    )
+    table = (
+        f"<div class=tablewrap><table><thead><tr><th>Computer<th>Connected<th>Last seen<th></thead><tbody>{rows}</tbody></table></div>" if rows else "<p class=empty>No computer is connected yet.</p>"
+    )
+    by = {"generated token": "teal", "token": "cyan", "address": "idle"}
+    clients = "".join(f"<div class=row>{chip(by.get(r['by'], 'idle'), esc(r['name']))}<span class='small dim'>{esc(r['by'])}</span></div>" for r in c["clients"])
+    url = f"http://{c['address']}/mcp"
+    by_hand = (
+        "<details><summary>Set a client up by hand</summary><p class=small>For another MCP client, or without the command. Add a client by name on the app's Configuration tab and restart: "
+        "its token is shown once, in the app's log. To replace it, remove the client, restart, add it back and restart again.</p>"
+        f"<p class=small>MCP endpoint <code>{esc(url)}</code>, with the header <code>Authorization: Bearer &lt;token&gt;</code>.</p>"
+        f"<div class=list>{clients or '<p class=empty>No client is listed in the options.</p>'}</div></details>"
+    )
+    return (
+        "<div class=grid>"
+        + card("Connect a computer", start, "s12")
+        + card("Computers", f"{table}<p class='small dim'>Disconnect ends that computer's access at once. No stored memory is deleted.</p>", "s12")
+        + card("Disconnect on the computer", f"<p>This ends the computer's access and takes out of its settings exactly what was added.</p>{commands(c['disconnect'])}", "s12")
+        + f"<section class='card s12'>{by_hand}</section></div>{COPY}"
+    )
 
 
 def _browser_link(browser: dict, **changes: str | int) -> str:
@@ -494,26 +547,16 @@ def browser_view(d: dict[str, Any], browser: dict) -> str:
     )
 
 
-def render(d: dict[str, Any], browser: dict | None = None) -> str:
-    selected = "browse" if browser is not None else "overview"
+def render(d: dict[str, Any], browser: dict | None = None, computers: dict | None = None) -> str:
+    selected = "browse" if browser is not None else "computers" if computers is not None else "overview"
     if d["health"].get("status") == "error":
         content = health_strip(d)
     elif browser is not None:
         content = browser_view(d, browser)
+    elif computers is not None:
+        content = computers_view(d, computers)
     else:
-        content = (
-            health_strip(d)
-            + tiles(d)
-            + "<div class=grid>"
-            + records_card(d)
-            + models_card(d)
-            + maintenance_card(d)
-            + namespaces_card(d)
-            + unused_card(d)
-            + activity_card(d)
-            + connect_card(d)
-            + "</div>"
-        )
+        content = health_strip(d) + tiles(d) + "<div class=grid>" + records_card(d) + models_card(d) + maintenance_card(d) + namespaces_card(d) + unused_card(d) + activity_card(d) + "</div>"
     return (
         f'<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">'
         f'<title>Agent Memory</title><link rel=stylesheet href="airgap-theme/theme.css"><style>{CSS}</style><script src="airgap-theme/theme.js"></script><main class=wrap>'
@@ -521,6 +564,7 @@ def render(d: dict[str, Any], browser: dict | None = None) -> str:
         "<p class='sub dim'>Shared, bounded context for coding agents. Records are data, never instructions.</p></div><div class=spacer></div>"
         "<button class=ghost type=button id=theme-toggle data-theme-toggle>Light theme</button></header>"
         f'<nav class=tabs aria-label="Memory views"><a class="{"on" if selected == "overview" else ""}" href="?view=overview"{" aria-current=page" if selected == "overview" else ""}>Overview</a>'
-        f'<a class="{"on" if selected == "browse" else ""}" href="{esc(browse_href())}"{" aria-current=page" if selected == "browse" else ""}>Browse records</a></nav>'
-        f"{content}<div class=foot>Agent Memory · read-only panel · {esc(d['health'].get('version', ''))}</div></main></html>"
+        f'<a class="{"on" if selected == "browse" else ""}" href="{esc(browse_href())}"{" aria-current=page" if selected == "browse" else ""}>Browse records</a>'
+        f'<a class="{"on" if selected == "computers" else ""}" href="?view=computers"{" aria-current=page" if selected == "computers" else ""}>Computers</a></nav>'
+        f"{content}<div class=foot>Agent Memory · {esc(d['health'].get('version', ''))}</div></main></html>"
     )
