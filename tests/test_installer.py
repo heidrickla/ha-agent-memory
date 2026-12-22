@@ -263,6 +263,15 @@ def test_one_command_connects_both_programs_and_another_takes_exactly_that_out(h
     assert ha.computers.rows() == []
 
 
+def test_a_program_without_a_settings_file_gets_one_and_loses_it_again(ha, home):
+    (home / ".claude.json").unlink()
+    (home / ".codex/config.toml").unlink()
+    assert run(home, new_command(ha)).returncode == 0
+    assert (home / ".claude.json").exists() and (home / ".codex/config.toml").exists()
+    assert run(home, connect.disconnect_commands(ha.address)["Linux or macOS"]).returncode == 0
+    assert snapshot(home) == {} and not (home / ".config/agent-memory").exists()
+
+
 def test_the_same_command_again_repairs_and_a_later_one_keeps_the_access(ha, home):
     command = new_command(ha)
     run(home, command)

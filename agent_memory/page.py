@@ -448,13 +448,15 @@ def computers_view(d: dict[str, Any], c: dict[str, Any]) -> str:
     )
     rows = "".join(
         f"<tr><td>{esc(r['name'])}{' <span class=dim>(set up by hand)</span>' if r.get('by_hand') else ''}</td>"
-        f"<td title='{esc(local(stamp(r['connected'])))}'>{ago(stamp(r['connected']), now) if r['connected'] else '-'}</td>"
-        f"<td title='{esc(local(stamp(r['seen'])))}'>{ago(stamp(r['seen']), now)}</td>"
+        f"<td data-l=Connected title='{esc(local(stamp(r['connected'])))}'>{ago(stamp(r['connected']), now) if r['connected'] else '-'}</td>"
+        f"<td data-l='Last seen' title='{esc(local(stamp(r['seen'])))}'>{ago(stamp(r['seen']), now)}</td>"
         f"<td><form method=post action='computers/disconnect'><input type=hidden name=id value='{esc(r['id'])}'><button class=ghost type=submit>Disconnect</button></form></td></tr>"
         for r in c["rows"]
     )
     table = (
-        f"<div class=tablewrap><table><thead><tr><th>Computer<th>Connected<th>Last seen<th></thead><tbody>{rows}</tbody></table></div>" if rows else "<p class=empty>No computer is connected yet.</p>"
+        f"<div class=tablewrap><table class=stack-sm><thead><tr><th>Computer<th>Connected<th>Last seen<th></thead><tbody>{rows}</tbody></table></div>"
+        if rows
+        else "<p class=empty>No computer is connected yet.</p>"
     )
     by = {"generated token": "teal", "token": "cyan", "address": "idle"}
     clients = "".join(f"<div class=row>{chip(by.get(r['by'], 'idle'), esc(r['name']))}<span class='small dim'>{esc(r['by'])}</span></div>" for r in c["clients"])

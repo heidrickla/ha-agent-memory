@@ -10,6 +10,7 @@ record (`RECORD`), which a second run reads to repair or update, and a disconnec
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
@@ -171,6 +172,12 @@ def load_record() -> dict:
     return {"files": {}, **record}
 
 
+def drop_record() -> None:
+    os.remove(RECORD)
+    with contextlib.suppress(OSError):  # its folder, when nothing else is in it
+        os.rmdir(os.path.dirname(RECORD))
+
+
 def save_record(record: dict) -> None:
     os.makedirs(os.path.dirname(RECORD), mode=0o700, exist_ok=True)
     settings.write(RECORD, json.dumps(record, indent=1) + "\n")
@@ -234,7 +241,7 @@ def connect(url: str, code: str) -> int:
         if not kept:
             release(url, token)
         if earlier is None:
-            os.remove(RECORD)
+            drop_record()
         else:
             settings.write(RECORD, earlier)
         print("It did not work, so the changes were undone.")
@@ -280,7 +287,7 @@ def disconnect(url: str) -> int:
             else:
                 settings.write(p.path, after, before["mode"] or 0o600)
     ended = release(url, token)
-    os.remove(RECORD)
+    drop_record()
     if not ended:
         print(f"{APP} did not answer, so also press Disconnect for this computer on its Computers page.")
     print("Done. Restart any agent that is open. The copies named *.before-agent-memory-* are yours to keep or delete.")

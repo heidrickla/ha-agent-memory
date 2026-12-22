@@ -94,6 +94,7 @@ td form { margin: 0; text-align: right; }
   .namespace-link { grid-template-columns: minmax(85px, 120px) 1fr 27px 33px; gap: 7px; }
   .meta-grid, .filterbar { grid-template-columns: 1fr; }
   .filterbar input { grid-column: auto; }
+  .stack-sm td:last-child { grid-column: 1 / -1; }
   .wrap { padding-bottom: 90px; }
   .tabs { position: fixed; z-index: 10; left: 0; right: 0; bottom: 0; margin: 0; padding: 0 var(--gutter) env(safe-area-inset-bottom); background: var(--raised); border-top: 1px solid var(--line); border-bottom: 0; }
   .tabs > a { flex: 1; text-align: center; padding: 14px 8px 12px; }
