@@ -9,9 +9,11 @@ import json
 import os
 import random
 import re
+import signal
 import stat
 import subprocess
 import sys
+import threading
 import tomllib
 import urllib.request
 from pathlib import Path
@@ -366,6 +368,44 @@ def test_a_failure_halfway_puts_everything_back(ha, home, monkeypatch):
     after = snapshot(home)
     assert len([n for n in after if ".before-" in n]) == 2, "both files were changed"
     assert {n: v for n, v in after.items() if ".before-" not in n} == before and ha.computers.rows() == []
+
+
+def test_a_failure_takes_the_entry_out_of_a_file_its_program_changed_meanwhile(ha, home, monkeypatch):
+    path, before = home / ".claude.json", (home / ".claude.json").read_text(encoding="utf-8")
+
+    def refused(*_):
+        text = path.read_text(encoding="utf-8")
+        if "agent-memory" in text and '"new"' not in text:
+            path.write_text(text.replace("{", '{"new": 1,', 1), encoding="utf-8")
+
+    monkeypatch.setattr(ha.auth, "identify", refused)
+    done = run(home, new_command(ha))
+    assert done.returncode == 1 and "undone" in done.stdout, done.stdout
+    assert path.read_text(encoding="utf-8") == before.replace("{", '{"new": 1,', 1)
+    assert not (home / ".config/agent-memory").exists()
+
+
+def test_a_run_stopped_while_it_moves_to_another_app_loses_no_access(ha, home, tmp_path, monkeypatch):
+    before = snapshot(home)
+    assert run(home, new_command(ha)).returncode == 0
+    (tmp_path / "second").mkdir()
+    other = srv.App({}, str(tmp_path / "second"))
+    server = srv.serve(other, 0, host="127.0.0.1")
+    other.address = f"127.0.0.1:{server.server_address[1]}"
+    asked, go_on = threading.Event(), threading.Event()
+    monkeypatch.setattr(other.codes, "take", lambda *_: (asked.set(), go_on.wait(30), "stopped")[2])
+    env = {"HOME": str(home), "PATH": os.environ["PATH"], "CONNECT_YES": "1"}
+    stopped = subprocess.Popen(["sh", "-c", new_command(other)], env=env, cwd=home, stdout=subprocess.DEVNULL, start_new_session=True)
+    try:
+        assert asked.wait(30)
+        os.killpg(stopped.pid, signal.SIGKILL)
+        stopped.wait()
+        assert len(ha.computers.rows()) == 1
+        assert run(home, connect.disconnect_commands(ha.address)["Linux or macOS"]).returncode == 0
+        assert ha.computers.rows() == [] and {n: v for n, v in snapshot(home).items() if ".before-" not in n} == before
+    finally:
+        go_on.set()
+        server.shutdown()
 
 
 def test_a_record_that_cannot_be_kept_stops_before_the_code_is_used(ha, home):

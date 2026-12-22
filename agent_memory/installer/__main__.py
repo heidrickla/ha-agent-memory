@@ -110,6 +110,11 @@ def programs() -> list:
     return [p for p in (ClaudeCode(), Codex()) if os.path.exists(p.path) or os.path.isdir(p.home) or shutil.which(p.program)]
 
 
+def holds(p, tokens: list[str]) -> bool:
+    """Whether the program's server entry still has one of this computer's accesses in it."""
+    return headers_of(p.entry(settings.read(p.path))).get(TOKEN) in [f"Bearer {t}" for t in tokens]
+
+
 def headers_of(entry: object) -> dict:
     found = (entry.get("headers") or entry.get("http_headers")) if isinstance(entry, dict) else None
     return found if isinstance(found, dict) else {}
@@ -160,6 +165,13 @@ def release(url: str, token: str) -> bool:
     return call(url + "/connect/release", {}, {TOKEN: f"Bearer {token}"})[0] in (200, 401)
 
 
+def settle(record: dict) -> None:
+    """End the earlier accesses. One whose app does not answer is kept for the next run."""
+    if record["former"]:
+        record["former"] = [f for f in record["former"] if not release(*f)]
+        save_record(record)
+
+
 # ------------------------------------------------------------------------------------------------ the run
 def ask(question: str) -> bool:
     if os.environ.get("CONNECT_YES") == "1":
@@ -175,7 +187,7 @@ def ask(question: str) -> bool:
 def load_record() -> dict:
     text = settings.read(RECORD)
     record = settings.json_load(RECORD, text)
-    return {"files": {}, **record}
+    return {"files": {}, "former": [], **record}
 
 
 def drop_record() -> None:
@@ -199,16 +211,15 @@ def connect(url: str, code: str) -> int:
     if not found:
         raise Refused("Neither Claude Code nor Codex was found for this user. Install one, open it once, then run the command again")
     # Its access is for the app that gave it and is sent to no other.
-    former = (record.get("url", ""), record.get("token", ""))
-    if former[0] != url:
-        record.pop("token", None)
-    kept = works(url, record.get("token", ""))
-    token = record.get("token", "") if kept else "x" * 43
+    token = record.get("token", "") if record.get("url") == url else ""
+    kept = works(url, token)
+    token = token if kept else "x" * 43
     texts = {p: settings.read(p.path) for p in found}
     todo = [p for p in found if p.set(texts[p], url, token) != texts[p]]  # refuses a file it cannot edit before asking
     if not todo:
         print("This computer is already connected, so nothing was changed.")
         report(found)
+        settle(record)
         return 0
     print(f"This connects your agents on this computer to {APP} at {url}.\n\nIt will:")
     for p in todo:
@@ -222,42 +233,52 @@ def connect(url: str, code: str) -> int:
     if not ask("Go ahead?"):
         print("Nothing was changed.")
         return 1
-    record["url"] = url
     written: list[tuple] = []
     claimed = False
     try:
         save_record(record)  # first: a record that cannot be kept must not use the code up
         if not kept:
-            record.update(claim(url, code))
-            token, claimed = record["token"], True
+            answer = claim(url, code)
+            token, claimed = answer["token"], True
+            if record.get("token"):
+                record["former"].append([record["url"], record["token"]])
+            record.update(answer, url=url)
             save_record(record)  # before any change, so a run that is cut off can be repaired or undone
         for p in todo:
             with settings.held(p.path):
                 text = settings.read(p.path)  # a running agent may have changed it since
                 mode = settings.mode_of(p.path)
                 after = p.set(text, url, token)
+                parent = p.keys[0] not in p.load(text)
+                was = {"entry": p.raw(text), "made_file": text is None, "made_parent": parent, "mode": mode}
                 if p.path not in record["files"]:
-                    parent = p.keys[0] not in p.load(text)
-                    record["files"][p.path] = {"entry": p.raw(text), "made_file": text is None, "made_parent": parent, "mode": mode}
+                    record["files"][p.path] = was
                     save_record(record)
                 if text is not None:
                     settings.back_up(p.path, LABEL)
                 settings.write(p.path, after)
-                written.append((p, text, after, mode))
+                written.append((p, text, after, was))
         report(found)
-        if former[1] and not kept:
-            release(*former)
+        settle(record)
         print("Done. Restart any agent that is open, so it reads its settings again.")
         return 0
     except BaseException:
         if claimed:
             release(url, token)
-        for p, text, after, mode in written:
-            if settings.read(p.path) == after:
-                if text is None:
-                    os.remove(p.path)
-                else:
-                    settings.write(p.path, text, mode or 0o600)
+        left = []
+        for p, text, after, was in written:
+            try:
+                with settings.held(p.path):
+                    if settings.read(p.path) == after and text is not None:
+                        settings.write(p.path, text, was["mode"] or 0o600)
+                    elif holds(p, [token]):  # the program has changed the file since
+                        take_out(p, was)
+            except (OSError, Refused) as err:
+                left.append(str(err))
+        if left:
+            # The record stays, so the disconnect command can finish this.
+            print(f"It did not work, and not every change could be undone: {'; '.join(left)}. Run the disconnect command from the Computers page.")
+            raise
         if earlier is None:
             drop_record()
         else:
@@ -265,6 +286,15 @@ def connect(url: str, code: str) -> int:
         if written:
             print("It did not work, so the changes were undone.")
         raise
+
+
+def take_out(p, before: dict) -> None:
+    """The settings file as it would be had this command not changed it."""
+    after = p.undo(settings.read(p.path) or "", before)
+    if before["made_file"] and not p.load(after):
+        os.remove(os.path.realpath(p.path))
+    else:
+        settings.write(p.path, after, before["mode"] or 0o600)
 
 
 def report(found: list) -> None:
@@ -279,12 +309,12 @@ def report(found: list) -> None:
 
 def disconnect() -> int:
     record = load_record()
-    token = record.get("token", "")
-    if not token:
+    accesses = [f for f in [*record["former"], [record.get("url", ""), record.get("token", "")]] if f[1]]
+    if not accesses:
         print(f"This computer was not connected to {APP} with its command, so there is nothing to remove.")
         return 0
     mine = recorded(record)
-    todo = [p for p in mine if headers_of(p.entry(settings.read(p.path))).get(TOKEN) == f"Bearer {token}"]
+    todo = [p for p in mine if holds(p, [token for _, token in accesses])]
     print(f"This disconnects this computer from {APP}.\n\nIt will:")
     for p in todo:
         earlier = record["files"][p.path]["entry"] is not None
@@ -297,15 +327,9 @@ def disconnect() -> int:
         print("Nothing was changed.")
         return 1
     for p in todo:
-        before = record["files"][p.path]
         with settings.held(p.path):
-            text = settings.read(p.path)
-            after = p.undo(text or "", before)
-            if before["made_file"] and not p.load(after):
-                os.remove(os.path.realpath(p.path))
-            else:
-                settings.write(p.path, after, before["mode"] or 0o600)
-    ended = release(record["url"], token)
+            take_out(p, record["files"][p.path])
+    ended = all([release(*access) for access in accesses])
     drop_record()
     if not ended:
         print(f"{APP} did not answer, so also press Disconnect for this computer on its Computers page.")
