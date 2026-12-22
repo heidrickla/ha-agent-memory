@@ -302,8 +302,8 @@ class App:
         tokens = os.path.join(data_dir, "client_tokens.json")
         self.codes = connect.Codes()
         self.computers = connect.Computers(os.path.join(data_dir, "computers.json"))
-        if self.computers.first_start:
-            self.computers.adopt({name: digest for name, digest in kept_hashes(tokens).items() if name not in {c["name"] for c in listed}})
+        if self.computers.first_start:  # a list a person wrote says itself who may call
+            self.computers.adopt({} if listed else {n: d for n, d in kept_hashes(tokens).items() if n in connect.FORMER_CLIENTS})
         clients, self.issued = issue_tokens(listed, tokens)
         self.generated = [c["name"] for c in listed if not c.get("ip") and not c.get("token_sha256")]
         self.auth = Auth(clients, self.computers)
@@ -446,7 +446,7 @@ class App:
         forwarded headers. The one-time code is the only secret here; a credential is never shown."""
         port, code = published_port(), self.codes.current(dt.datetime.fromisoformat(now).timestamp())
         named = local_host(host)
-        address = self.codes.address if code else f"{f'[{named}]' if ':' in named else named}:{port}"
+        address = self.codes.address if code else f"{f'[{named}]' if ':' in named else named}:{port or 8765}"
         data = {"rows": self.computers.rows(), "clients": self.client_rows(), "address": address, "port_off": port is None, "bad_address": bad_address, "minutes": connect.CODE_MINUTES}
         if code:
             data.update(until=code[1], connect=connect.connect_commands(address, code[0]))
@@ -455,7 +455,10 @@ class App:
     def computers_form(self, action: str, form: dict[str, str]) -> bool:
         """What the Computers page posts; False when the form does not hold what it should."""
         if action == "new":
-            address = form.get("address", "").strip().removeprefix("http://").rstrip("/")
+            address = form.get("address", "").strip().rstrip("/")
+            pasted = re.fullmatch(r"https?://([^/?#]+).*", address)
+            if pasted or address.endswith(":8123"):  # the browser's address: Home Assistant's own port is not the app's
+                address = re.sub(r":[0-9]+$", "", pasted[1] if pasted else address)
             if not ADDRESS_RE.fullmatch(address):
                 return False
             self.codes.new(address if re.search(r":[0-9]+$", address) else f"{address}:{published_port() or 8765}")
@@ -666,7 +669,7 @@ def make_handler(app: App):
             except (ValueError, KeyError, TypeError):
                 self._json(400, {"error": "code and name are needed"})
                 return
-            refused = app.codes.take(code)
+            refused = app.codes.take(code, self.client_address[0])
             if refused:
                 app.denied += 1
                 app.store.audit(self.client_address[0], "denied", detail="/connect/claim")

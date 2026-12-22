@@ -18,7 +18,7 @@ The command fetches a small installer from this app, so it always matches the in
 | Claude Code | `~/.claude.json`, or the one in `CLAUDE_CONFIG_DIR` | `agent-memory` under `mcpServers` |
 | Codex | `~/.codex/config.toml`, or the one in `CODEX_HOME` | the table `mcp_servers.agent_memory` |
 
-Everything else in those files stays as it was, byte for byte, and a copy named `*.before-agent-memory-<time>` is kept beside each. A file that does not parse is refused and left alone. If a step fails, the changes made so far are undone. The files are made readable only by their owner, because they then hold the computer's access. What was changed is noted in `~/.config/agent-memory/computer.json` (`%APPDATA%\agent-memory` on Windows).
+Everything else in those files stays as it was, byte for byte, and a copy named `*.before-agent-memory-<time>` is kept beside each. A file that does not parse is refused and left alone. If a step fails, the changes made so far are undone. Settings in another `CLAUDE_CONFIG_DIR` or `CODEX_HOME` are connected by running the command with that variable set, and share the computer's access. The files are made readable only by their owner, because they then hold the computer's access. What was changed is noted in `~/.config/agent-memory/computer.json` (`%APPDATA%\agent-memory` on Windows).
 
 - The code in the command works once and for ten minutes, and a newer one replaces it. It is traded for a credential that belongs to that computer and is never shown. The app keeps only its hash.
 - A computer may read, write and delete records. What it stores carries the program, `claude-code` or `codex`, as its writer, and the audit trail names the computer.

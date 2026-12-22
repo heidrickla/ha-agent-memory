@@ -43,9 +43,9 @@ def read(path: str) -> str | None:
 def write(path: str, text: str, mode: int = 0o600) -> None:
     """Replace the file whole, through a file beside it. A symbolic link stays one and its target is replaced."""
     target = os.path.realpath(path)
-    os.makedirs(os.path.dirname(target), exist_ok=True)
     fresh = f"{target}.{os.getpid()}.tmp"
     try:
+        os.makedirs(os.path.dirname(target), mode=0o700, exist_ok=True)
         fd = os.open(fresh, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "wb") as fh:
             fh.write(text.encode("utf-8"))
@@ -196,6 +196,8 @@ def json_set(path: str, text: str | None, keys: list[str], value: object) -> str
     except Refused as err:
         raise Refused(f"{path} was left alone: {err}") from None
     want = _with(before, keys, value)
+    if want == before:
+        return text or body
     eol, outer = newline(body), _indent(body, close) or ""
     lead = _indent(body, members[0][1]) if members else outer + "  "
     unit = lead[len(outer) :] if lead and lead.startswith(outer) and len(lead) > len(outer) else "  "
@@ -282,26 +284,38 @@ def _headers(text: str) -> list[int]:
     return [m.start() for m in _HEADER.finditer(text) if whole(text[: m.start()])]
 
 
-def _table(text: str, keys: list[str]) -> tuple[int, int, int] | None:
-    """Where the `[a.b]` table starts, where its own settings end, and where the last table inside it ends."""
-    name = r"[ \t]*\.[ \t]*".join(rf"(?:{re.escape(k)}|\"{re.escape(k)}\"|'{re.escape(k)}')" for k in keys)
-    itself, inside = re.compile(rf"[ \t]*\[[ \t]*{name}[ \t]*\]"), re.compile(rf"[ \t]*\[\[?[ \t]*{name}[ \t]*\.")
-    headers = [*_headers(text), len(text)]
-    first = next((i for i, h in enumerate(headers) if itself.match(text, h)), None)
-    if first is None:
-        return None
-    last = first + 1
-    while inside.match(text, headers[last]):
-        last += 1
+def _path(line: str) -> tuple[str, ...]:
+    """The names in a table header."""
+    doc, names = tomllib.loads(line.lstrip(BOM).strip()), []
+    while doc:
+        name, inner = next(iter(doc.items()))
+        names.append(name)
+        doc = inner[0] if isinstance(inner, list) else inner
+    return tuple(names)
 
-    def trimmed(start: int, end: int) -> int:
-        """Blank lines and comments before the next table belong to that table."""
-        lines = text[start:end].splitlines(keepends=True)
-        while len(lines) > 1 and (not lines[-1].strip() or lines[-1].lstrip().startswith("#")):
-            end -= len(lines.pop())
-        return end
 
-    return headers[first], trimmed(headers[first], headers[first + 1]), trimmed(headers[last - 1], headers[last])
+def _tables(text: str, keys: list[str]) -> list[tuple[tuple[str, ...], int, int]]:
+    """The `[a.b]` table and the ones inside it, wherever they stand: (names below `keys`, start, end). Blank lines
+    and comments above a table that is not one of them belong to that table."""
+    headers, found = _headers(text), []
+    paths = [_path(text[h : (text.find("\n", h) + 1 or len(text))]) for h in headers]
+    for i, start in enumerate(headers):
+        path = paths[i]
+        if path[: len(keys)] != tuple(keys):
+            continue
+        end = headers[i + 1] if i + 1 < len(headers) else len(text)
+        if i + 1 == len(headers) or paths[i + 1][: len(keys)] != tuple(keys):
+            lines = text[start:end].splitlines(keepends=True)
+            while len(lines) > 1 and (not lines[-1].strip() or lines[-1].lstrip().startswith("#")):
+                end -= len(lines.pop())
+        found.append((path[len(keys) :], start, end))
+    return found
+
+
+def _cut(text: str, spans: list[tuple[int, int]]) -> str:
+    for start, end in sorted(spans, reverse=True):
+        text = text[:start] + text[end:]
+    return text
 
 
 def toml_value(value: object) -> str:
@@ -330,19 +344,26 @@ def toml_set(path: str, text: str | None, keys: list[str], values: dict[str, obj
     before = toml_load(path, text)
     old = at(before, keys)
     want = {**{k: v for k, v in old.items() if k not in drop}, **values} if isinstance(old, dict) else values
+    if old == want:  # also when the program has since written the same entry its own way
+        return text
     eol = newline(text)
     lines = "".join(f"{_toml_key(k)} = {toml_value(v)}{eol}" for k, v in values.items())
-    span = _table(text, keys)
-    if span:
-        stop = span[1]
-        head = text.find("\n", span[0]) + 1 or len(text)
-        names = "|".join(re.escape(k) for k in {*drop, *values})
-        own = re.sub(rf"^[ \t]*[\"']?(?:{names})[\"']?[ \t]*=.*(?:\n|\Z)", "", text[head:stop], flags=re.M)
-        top = text[:head]
-        after = top + ("" if top.endswith("\n") else eol) + lines + own + text[stop:]
+    names = {*drop, *values}
+    tables = _tables(text, keys)
+    itself = next(((start, end) for path, start, end in tables if not path), None)
+    gone = [(start, end) for path, start, end in tables if path and path[0] in names]  # such as [a.b.http_headers]
+    if itself:
+        start, stop = itself
+        head = text.find("\n", start) + 1 or len(text)
+        any_name = "|".join(map(re.escape, names))
+        own = re.sub(rf"^[ \t]*[\"']?(?:{any_name})[\"']?[ \t]*(?:\.[^=\n]*)?=.*(?:\n|\Z)", "", text[head:stop], flags=re.M)
+        rest = _cut(text[stop:], [(a - stop, b - stop) for a, b in gone if a >= stop])
+        top = _cut(text[:head], [(a, b) for a, b in gone if a < start])
+        after = top + ("" if top.endswith("\n") else eol) + lines + own + rest
     else:
-        gap = "" if not text.strip() else (eol if text.endswith("\n") else eol * 2)
-        after = text + gap + "[" + ".".join(map(_toml_key, keys)) + "]" + eol + lines
+        after = _cut(text, gone)
+        gap = "" if not after.strip() else (eol if after.endswith("\n") else eol * 2)
+        after += gap + "[" + ".".join(map(_toml_key, keys)) + "]" + eol + lines
     try:
         unchanged = toml_load(path, after) == _with(before, keys, want)
     except (Refused, AttributeError, TypeError):
@@ -353,28 +374,29 @@ def toml_set(path: str, text: str | None, keys: list[str], values: dict[str, obj
 
 
 def toml_raw(path: str, text: str | None, keys: list[str]) -> str | None:
-    """The table's own text, or None when it is not there."""
+    """The text of the table and those inside it, or None when it is not there."""
     if not at(toml_load(path, text), keys):
         return None
-    span = _table(text or "", keys)
-    return (text or "")[span[0] : span[2]] if span else None
+    return "".join((text or "")[start:end] for _, start, end in _tables(text or "", keys)) or None
 
 
 def toml_replace(path: str, text: str, keys: list[str], raw: str | None) -> str:
-    """The text with the table's earlier text back in its place, or without the table when `raw` is None."""
+    """The text with the table's earlier text back in its place, or without the table when `raw` is None. The tables
+    inside it go with it: a program does not start on settings for a server that has no address."""
     before = toml_load(path, text)
-    span = _table(text, keys)
-    if not span:
+    spans = [(start, end) for _, start, end in _tables(text, keys)]
+    if not spans:
         return text
-    start, _, end = span
+    start = spans[0][0]
     if raw is None:
         eol = newline(text)
         if text[:start].endswith(eol * 2):  # the blank line toml_set put above it
-            start -= len(eol)
-        after = text[:start] + text[end:]
-        safe = _without(toml_load(path, after), keys, True) == _without(before, keys, True)
+            spans.append((start - len(eol), start))
+        after = _cut(text, spans)
+        now = toml_load(path, after)
+        safe = not at(now, keys) and _without(now, keys, True) == _without(before, keys, True)
     else:
-        after = text[:start] + raw + text[end:]
+        after = text[:start] + raw + _cut(text[start:], [(a - start, b - start) for a, b in spans])
         safe = toml_load(path, after) == _with(before, keys, at(toml_load(path, raw), keys))
     if not safe:
         raise Refused(f"{path} is laid out in a way this cannot change safely")

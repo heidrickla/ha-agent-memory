@@ -25,9 +25,10 @@ INSTALLER = Path(__file__).with_name("installer")
 TOMLI = "tomli-2.5.0-py3-none-any.whl"  # as published on PyPI
 CODE_MINUTES = 10
 CODE_RE = re.compile(r"[A-Za-z0-9_-]{16,64}")
-WRONG_LIMIT, WRONG_WINDOW_S = 10, 60  # wrong codes answered in one window, from every address together
+WRONG_LIMIT, WRONG_WINDOW_S = 10, 60  # wrong codes answered in one window, for each address they come from
 SEEN_EVERY_S = 60  # how often a computer's last use is written down
-SCOPES = ("read", "write", "delete")  # what the default clients in config.yaml have
+FORMER_CLIENTS = ("claude-code", "codex")  # the default clients up to 0.28
+SCOPES = ("read", "write", "delete")  # what the former default clients had
 # Used on a Windows computer that has no Python; the hash is the one on python.org's release page.
 WINDOWS_PYTHON = "https://www.python.org/ftp/python/3.14.11/python-3.14.11-embed-amd64.zip"
 WINDOWS_PYTHON_SHA256 = "52b9775fe08eb7344068fb2ea161482cd78fdccbbe921603271cd60aaaec5964"
@@ -50,7 +51,7 @@ class Codes:
         self._code = ""
         self._until = 0.0
         self.address = ""  # where the computer reaches the app, for the command the page shows
-        self._wrong: deque[float] = deque(maxlen=WRONG_LIMIT)
+        self._wrong: deque[tuple[float, str]] = deque(maxlen=1000)
 
     def new(self, address: str) -> None:
         with self._lock:
@@ -61,16 +62,16 @@ class Codes:
         with self._lock:
             return (self._code, self._until) if self._code and now < self._until else None
 
-    def take(self, code: str) -> str:
-        """Use the code up. Answers why not, or nothing when it was right."""
+    def take(self, code: str, peer: str) -> str:
+        """Use the code up. A guesser is held up alone, so nobody else can keep a right code from working. Answers why not, or nothing when it was right."""
         now = time.time()
         with self._lock:
-            if len(self._wrong) == WRONG_LIMIT and now - self._wrong[0] < WRONG_WINDOW_S:
+            if sum(who == peer and now - when < WRONG_WINDOW_S for when, who in self._wrong) >= WRONG_LIMIT:
                 return "Too many wrong codes. Wait a minute, then run the command again"
             if self._code and now < self._until and hmac.compare_digest(self._code.encode(), code.encode()):
                 self._code = ""
                 return ""
-            self._wrong.append(now)
+            self._wrong.append((now, peer))
             return "This command was already used or is too old. Get a new one on the Computers page and run that"
 
 
@@ -88,7 +89,7 @@ class Computers:
         self._saved = time.time()
 
     def adopt(self, hashes: dict[str, str]) -> None:
-        """Before 0.29 the default clients were `claude-code` and `codex`, by name in the options, and the add-on kept a
+        """Before 0.29 the options listed `claude-code` and `codex` unless a person changed that, and the add-on kept a
         hash for each. Their tokens keep working and are listed as computers, so each can be ended on the page."""
         with self._lock:
             for name, digest in hashes.items():

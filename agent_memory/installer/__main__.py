@@ -48,9 +48,9 @@ class ClaudeCode:
     keys = ("mcpServers", LABEL)
     drop = ("type", "url", "headers", "headersHelper", "command", "args", "env")
 
-    def __init__(self) -> None:
+    def __init__(self, path: str = "") -> None:
         folder = os.environ.get("CLAUDE_CONFIG_DIR")
-        self.path = os.path.join(folder or HOME, ".claude.json")
+        self.path = path or os.path.join(folder or HOME, ".claude.json")
         self.home = folder or os.path.join(HOME, ".claude")
         self.program = "claude"
 
@@ -78,9 +78,9 @@ class Codex:
     keys = ("mcp_servers", LABEL.replace("-", "_"))
     drop = ("url", "http_headers", "bearer_token_env_var", "env_http_headers", "http_headers_helper", "command", "args", "env")
 
-    def __init__(self) -> None:
+    def __init__(self, path: str = "") -> None:
         self.home = os.environ.get("CODEX_HOME") or os.path.join(HOME, ".codex")
-        self.path = os.path.join(self.home, "config.toml")
+        self.path = path or os.path.join(self.home, "config.toml")
         self.program = "codex"
 
     def load(self, text: str | None) -> dict:
@@ -98,6 +98,11 @@ class Codex:
 
     def undo(self, text: str, before: dict) -> str:
         return settings.toml_replace(self.path, text, list(self.keys), before["entry"])
+
+
+def recorded(record: dict) -> list:
+    """The programs whose settings this command changed, those of another CLAUDE_CONFIG_DIR or CODEX_HOME included."""
+    return [(Codex if path.endswith(".toml") else ClaudeCode)(path) for path in record["files"]]
 
 
 def programs() -> list:
@@ -173,22 +178,25 @@ def load_record() -> dict:
 
 
 def drop_record() -> None:
-    os.remove(RECORD)
+    with contextlib.suppress(FileNotFoundError):
+        os.remove(RECORD)
     with contextlib.suppress(OSError):  # its folder, when nothing else is in it
         os.rmdir(os.path.dirname(RECORD))
 
 
 def save_record(record: dict) -> None:
-    os.makedirs(os.path.dirname(RECORD), mode=0o700, exist_ok=True)
     settings.write(RECORD, json.dumps(record, indent=1) + "\n")
 
 
 def connect(url: str, code: str) -> int:
-    found = programs()
-    if not found:
-        raise Refused("Neither Claude Code nor Codex was found for this user. Install one, open it once, then run the command again")
     earlier = settings.read(RECORD)
     record = load_record()
+    found = programs()
+    here = {p.path for p in found}
+    # One access serves them all, so a new one has to reach the settings of another profile too.
+    found += [p for p in recorded(record) if p.path not in here and p.entry(settings.read(p.path))]
+    if not found:
+        raise Refused("Neither Claude Code nor Codex was found for this user. Install one, open it once, then run the command again")
     kept = works(url, record.get("token", ""))
     token = record.get("token", "") if kept else "x" * 43
     texts = {p: settings.read(p.path) for p in found}
@@ -209,13 +217,15 @@ def connect(url: str, code: str) -> int:
     if not ask("Go ahead?"):
         print("Nothing was changed.")
         return 1
-    if not kept:
-        record.update(claim(url, code))
-        token = record["token"]
     record["url"] = url
     written: list[tuple] = []
+    claimed = False
     try:
-        save_record(record)  # first, so a run that is cut off can be repaired or undone
+        save_record(record)  # first: a record that cannot be kept must not use the code up
+        if not kept:
+            record.update(claim(url, code))
+            token, claimed = record["token"], True
+            save_record(record)  # before any change, so a run that is cut off can be repaired or undone
         for p in todo:
             with settings.held(p.path):
                 text = settings.read(p.path)  # a running agent may have changed it since
@@ -231,20 +241,21 @@ def connect(url: str, code: str) -> int:
         report(found)
         print("Done. Restart any agent that is open, so it reads its settings again.")
         return 0
-    except (Refused, KeyboardInterrupt):
+    except (Refused, OSError, KeyboardInterrupt):
+        if claimed:
+            release(url, token)
         for p, text, after in written:
             if settings.read(p.path) == after:
                 if text is None:
                     os.remove(p.path)
                 else:
                     settings.write(p.path, text, settings.mode_of(p.path) or 0o600)
-        if not kept:
-            release(url, token)
         if earlier is None:
             drop_record()
         else:
             settings.write(RECORD, earlier)
-        print("It did not work, so the changes were undone.")
+        if written:
+            print("It did not work, so the changes were undone.")
         raise
 
 
@@ -264,7 +275,7 @@ def disconnect(url: str) -> int:
     if not token:
         print(f"This computer was not connected to {APP} with its command, so there is nothing to remove.")
         return 0
-    mine = [p for p in (ClaudeCode(), Codex()) if p.path in record["files"]]
+    mine = recorded(record)
     todo = [p for p in mine if headers_of(p.entry(settings.read(p.path))).get(TOKEN) == f"Bearer {token}"]
     print(f"This disconnects this computer from {APP}.\n\nIt will:")
     for p in todo:
@@ -306,6 +317,9 @@ def main(argv: list[str]) -> int:
         return 2
     except Refused as err:
         print(f"{err}.")
+        return 1
+    except OSError as err:
+        print(f"{err.filename or 'A file'} could not be changed ({err.strerror}).")
         return 1
     except KeyboardInterrupt:
         print("\nStopped.")

@@ -163,13 +163,34 @@ def test_a_codex_table_made_by_hand_keeps_its_own_settings_and_comes_back_whole(
         'mcp_servers.agent_memory.url = "x"\n',
         '[mcp_servers]\nagent_memory = { url = "x" }\n',
         '[mcp_servers.agent_memory]\nurl = """\nx"""\n',
-        '[mcp_servers.agent_memory]\nurl = "x"\n[mcp_servers.agent_memory.http_headers]\nA = "b"\n',
         "a = 1\na = 2\n",
     ],
 )
 def test_toml_that_does_not_parse_or_is_written_another_way_is_refused(text):
     with pytest.raises(settings.Refused):
         settings.toml_set("f", text, TOML_KEYS, VALUES, DROP)
+
+
+def test_an_entry_codex_rewrote_with_its_headers_in_a_table_is_left_alone_repaired_and_removed():
+    ours = settings.toml_set("f", CODEX, TOML_KEYS, VALUES, DROP)
+    headers = VALUES["http_headers"]
+    rewritten = CODEX + "\n[mcp_servers.agent_memory]\nurl = " + json.dumps(VALUES["url"]) + "\n\n[mcp_servers.agent_memory.http_headers]\n"
+    rewritten += "".join(f"{k} = {json.dumps(v)}\n" for k, v in headers.items()) + '\n[mcp_servers.other]\ncommand = "echo"\n'
+    assert settings.toml_set("f", rewritten, TOML_KEYS, VALUES, DROP) == rewritten, "nothing to repair"
+    moved = settings.toml_set("f", rewritten, TOML_KEYS, {**VALUES, "url": "http://other/mcp"}, DROP)
+    assert tomllib.loads(moved)["mcp_servers"]["agent_memory"] == {**VALUES, "url": "http://other/mcp"}
+    assert settings.toml_replace("f", rewritten, TOML_KEYS, None) == CODEX + '\n[mcp_servers.other]\ncommand = "echo"\n'
+    assert settings.toml_replace("f", ours, TOML_KEYS, None) == CODEX
+
+
+def test_a_table_inside_the_entry_goes_with_it_wherever_it_stands():
+    ours = settings.toml_set("f", 'model = "m"\n', TOML_KEYS, VALUES, DROP)
+    apart = ours + '\n# mine\n[tui]\ntheme = "x"\n\n[mcp_servers.agent_memory.tools.memory_forget]\napproval_mode = "prompt"\n'
+    assert tomllib.loads(settings.toml_replace("f", apart, TOML_KEYS, None)) == {"model": "m", "tui": {"theme": "x"}}
+    raw = settings.toml_raw("f", apart, TOML_KEYS)
+    changed = settings.toml_set("f", apart, TOML_KEYS, {**VALUES, "url": "http://other/mcp"}, DROP)
+    assert tomllib.loads(changed)["mcp_servers"]["agent_memory"]["tools"] == {"memory_forget": {"approval_mode": "prompt"}}
+    assert tomllib.loads(settings.toml_replace("f", changed, TOML_KEYS, raw)) == tomllib.loads(apart)
 
 
 def test_random_json_survives_any_edit_byte_for_byte_outside_the_entry():
@@ -324,6 +345,35 @@ def test_a_failure_halfway_puts_everything_back(ha, home):
         (home / ".codex").chmod(0o700)
     assert done.returncode == 1 and "undone" in done.stdout, done.stdout
     assert {n: v for n, v in snapshot(home).items() if ".before-" not in n} == before and ha.computers.rows() == []
+
+
+def test_a_record_that_cannot_be_kept_stops_before_the_code_is_used(ha, home):
+    before = snapshot(home)
+    (home / ".config").mkdir(exist_ok=True)
+    (home / ".config").chmod(0o500)
+    command = new_command(ha)
+    try:
+        done = run(home, command)
+    finally:
+        (home / ".config").chmod(0o700)
+    assert done.returncode == 1 and "cannot be written" in done.stdout and "Traceback" not in done.stderr, done.stdout + done.stderr
+    assert snapshot(home) == before and ha.computers.rows() == []
+    assert run(home, command).returncode == 0, "the code still works"
+
+
+def test_every_profile_a_computer_connected_is_updated_and_disconnected(ha, home):
+    texts = {}
+    for name in ("a", "b"):
+        (home / name).mkdir()
+        (home / name / ".claude.json").write_text(CLAUDE, encoding="utf-8")
+        assert run(home, f"export CLAUDE_CONFIG_DIR={home / name}; " + new_command(ha)).returncode == 0
+    ha.computers.remove(ha.computers.rows()[0]["id"])
+    assert run(home, f"export CLAUDE_CONFIG_DIR={home / 'a'}; " + new_command(ha)).returncode == 0
+    for name in ("a", "b"):
+        texts[name] = json.loads((home / name / ".claude.json").read_text(encoding="utf-8"))["mcpServers"]["agent-memory"]
+    assert texts["a"] == texts["b"], "one access serves both"
+    run(home, f"export CLAUDE_CONFIG_DIR={home / 'a'}; " + connect.disconnect_commands(ha.address)["Linux or macOS"])
+    assert all((home / name / ".claude.json").read_text(encoding="utf-8") == CLAUDE for name in ("a", "b"))
 
 
 def test_a_setup_made_by_hand_is_taken_over_and_given_back(ha, home):

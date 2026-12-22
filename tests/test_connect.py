@@ -123,10 +123,24 @@ def test_wrong_codes_are_limited_then_allowed_again(ha, monkeypatch):
     code = new_code(ha)
     for _ in range(connect.WRONG_LIMIT):
         assert "already used or is too old" in claim(ha, "x" * 24)[1]["error"]
-    assert "Too many wrong codes" in claim(ha, code)[1]["error"], "a right one waits as well"
+    assert "Too many wrong codes" in claim(ha, code)[1]["error"], "a right one from there waits as well"
     now = connect.time.time()
     monkeypatch.setattr(connect.time, "time", lambda: now + connect.WRONG_WINDOW_S + 1)
     assert claim(ha, code)[0] == 200
+
+
+def test_wrong_codes_from_one_address_hold_up_no_other():
+    codes = connect.Codes()
+    codes.new("ha.local:8765")
+    code = codes.current(connect.time.time())[0]
+    for _ in range(connect.WRONG_LIMIT + 1):
+        refused = codes.take("x" * 24, "192.0.2.66")
+    assert "Too many" in refused and codes.take(code, "192.0.2.7") == ""
+
+
+@pytest.mark.parametrize("pasted", ["http://192.0.2.1:8123", "https://192.0.2.1/agent-memory?x=1", "192.0.2.1:8123", "192.0.2.1", "http://192.0.2.1:8123/"])
+def test_the_browsers_address_becomes_the_apps(ha, pasted):
+    assert ha.computers_form("new", {"address": pasted}) and ha.codes.address == "192.0.2.1:8765"
 
 
 def test_the_empty_code_never_works(ha):
@@ -192,6 +206,14 @@ def test_tokens_of_the_former_default_clients_keep_working_after_the_update(tmp_
     assert [r["name"] for r in later.computers.rows()] == ["codex"], "one ended on the page does not come back"
 
 
+@pytest.mark.parametrize(("gone", "left"), [("codex", [{"name": "other"}]), ("laptop", [])])
+def test_a_client_taken_out_of_a_written_list_does_not_come_back_with_the_update(tmp_path, gone, left):
+    before = srv.App({"clients": [{"name": gone, "scopes": ["read"]}, *left]}, str(tmp_path))
+    (tmp_path / "computers.json").unlink()
+    after = srv.App({"clients": left}, str(tmp_path))
+    assert after.auth.identify(f"Bearer {before.issued[gone]}", "192.0.2.7") is None and after.computers.rows() == []
+
+
 def test_clients_still_in_the_options_stay_there_and_keep_their_tokens(tmp_path):
     before = srv.App({"clients": OLD_DEFAULTS}, str(tmp_path))
     (tmp_path / "computers.json").unlink()
@@ -207,7 +229,8 @@ def test_the_suggested_address_is_one_the_local_network_reaches(ha, browser, sug
 
 def test_a_port_that_is_off_is_said(ha, monkeypatch):
     monkeypatch.setattr(srv, "published_port", lambda: None)
-    assert "Port 8765 is turned off" in ask(ha, "/?view=computers", headers=INGRESS)[1]
+    page = ask(ha, "/?view=computers", headers=INGRESS)[1]
+    assert "Port 8765 is turned off" in page and ":None" not in page
 
 
 def test_the_scripts_hold_no_marker_and_check_what_they_download(ha):
