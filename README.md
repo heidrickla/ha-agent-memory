@@ -2,7 +2,7 @@
 
 Agent Memory gives Claude Code, Codex and other MCP clients a shared store for decisions, requirements and troubleshooting across sessions.
 
-![The Agent Memory overview with health, record counts and model status](docs/images/agent-memory-overview-review.png)
+![The Agent Memory overview with health, record counts and model status](docs/images/agent-memory-overview.png)
 
 ## Install
 
@@ -22,11 +22,13 @@ Add the repository with the first button, then open, install and start Agent Mem
 
 1. Open Memory in the sidebar, then Computers, and press Get the command.
 2. Paste the command on the computer that runs Claude Code or Codex. There is one for Linux and macOS and one for PowerShell on Windows.
-3. Read what it will change and press Enter. It adds the server to the settings of each program it finds, checks that the connection works and says so.
+3. Read what it will change and press Enter. It adds the server to the settings of each program it finds and tests the connection.
 
-Restart any agent that was open. The computer is then in the list on the Computers page with the time it was last seen, and Disconnect there ends its access at once.
+It ends with a line for each program, such as `Claude Code: connected, 19 memory tools`. Restart any agent that was open.
 
-The command works once, for ten minutes. Linux and macOS need Python 3.8 or newer. Run the command again to repair a computer that is already connected. To take everything out again, run the disconnect command from the same page.
+![The Computers page with the commands to connect a computer and the computers connected so far](docs/images/agent-memory-computers.png)
+
+The Computers page lists each computer with the time it was last seen, and Disconnect there ends its access at once. A command works once, for ten minutes; get a new one to repair a computer. To take everything out again, run the disconnect command from the same page. Linux and macOS need Python 3.8 or newer.
 
 If the command cannot reach the app, check the address on the Computers page and the port under Network on the app's Configuration tab, then try `curl http://homeassistant.local:8765/health` from that computer. A ready store answers with `"ready":true`.
 
@@ -39,12 +41,14 @@ Open an agent session in a repository and ask it to use Agent Memory before chan
 ## What you get
 
 - Repository, shared project, topic and global scopes. GitHub and Forge namespaces can map together when GitHub mirrors the Forge. Hubs can search across repositories.
-- Full-text search on SQLite and optional semantic ranking. Bootstrap lists record titles and short IDs. Task context returns a bounded packet, while standing questions keep a sourced answer available for reuse.
-- A credential for each computer that can be ended alone, scoped client access, revision-checked writes, supersession and an audit trail. Evidence and anchor checks record when a source supports a claim or stops resolving. Exports stay with the app's data.
+- Full-text search on SQLite and optional semantic ranking. Bootstrap lists record titles and short IDs. Task context returns a bounded packet, and a later search can skip the record revisions an agent has already seen. Standing questions keep a sourced answer available for reuse.
+- A credential for each computer that can be ended alone, scoped client access, revision-checked writes, supersession and an audit trail. Text that looks like a password, token or key is refused before it is stored.
+- Evidence for and against each record, safe to send again after a lost reply. An anchor ties a record to a Home Assistant entity, and a regular check notes when that entity is gone.
+- The same tools over REST, and exports as JSON lines and Markdown that Home Assistant backups include.
 - Candidate submission and review, optional extraction from session notes, and optional model-assisted review and standing answers. Review the candidate queue before promoting an item to active memory.
-- A Home Assistant panel with service health, model status, maintenance, namespaces, recent activity and a record browser. Search, filter and inspect a record's revision and provenance in the sidebar.
+- A Home Assistant panel with service health, model status, maintenance, namespaces, recent activity, unused records and a record browser, in dark, light or Home Assistant's own theme. Search, filter and inspect a record's revision and provenance in the sidebar.
 
-![The Memory record browser showing sample records and selected-record provenance](docs/images/agent-memory-browser-review.png)
+![The Memory record browser showing sample records and selected-record provenance](docs/images/agent-memory-browser.png)
 
 ## Documentation
 

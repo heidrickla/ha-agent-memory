@@ -127,7 +127,7 @@ def test_without_owners_a_remote_maps_under_its_own_owner_and_no_forge_is_assume
 def test_every_place_the_version_is_written_agrees():
     config = re.search(r'^version: "([^"]+)"$', (ROOT / "agent_memory" / "config.yaml").read_text(encoding="utf-8"), re.M).group(1)
     pyproject = re.search(r'^version = "([^"]+)"$', (ROOT / "pyproject.toml").read_text(encoding="utf-8"), re.M).group(1)
-    changelog = re.search(r"^## (\d\S*)$", (ROOT / "agent_memory" / "CHANGELOG.md").read_text(encoding="utf-8"), re.M).group(1)
+    changelog = re.search(r"^## (\d\S*)(?: - \d{4}-\d\d-\d\d)?$", (ROOT / "agent_memory" / "CHANGELOG.md").read_text(encoding="utf-8"), re.M).group(1)
     assert config == pyproject == changelog == mcp.VERSION
     assert srv.make_handler(None).server_version == f"agent-memory/{mcp.VERSION}"
 
